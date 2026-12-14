@@ -1,0 +1,106 @@
+name: Build Pixel Shield APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'custom/**'
+      - '.github/workflows/build-apk.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      NDK_VERSION: '30.0.16248370'
+      UPSTREAM_TAG: '2.4.6'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+        with:
+          cmdline-tools-version: '14742923'
+          packages: 'platforms;android-37.1 build-tools;37.0.0 platform-tools'
+          log-accepted-android-sdk-licenses: false
+      - name: Fetch upstream VPN client
+        run: |
+          git clone --depth 1 --branch "$UPSTREAM_TAG" --recurse-submodules --shallow-submodules https://github.com/2dust/v2rayNG.git upstream
+          git -C upstream rev-parse HEAD
+      - name: Install native compiler
+        run: |
+          sdkmanager --install "ndk;$NDK_VERSION"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+      - name: Compile native tunnel
+        working-directory: upstream
+        run: |
+          bash compile-hevtun.sh
+          mkdir -p V2rayNG/app/libs
+          cp -r libs/. V2rayNG/app/libs/
+      - name: Download matching Xray library
+        working-directory: upstream
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(git -C AndroidLibXrayLite describe --tags --exact-match 2>/dev/null || true)
+          if [ -z "$tag" ]; then
+            git -C AndroidLibXrayLite fetch --tags
+            tag=$(git -C AndroidLibXrayLite describe --tags --exact-match)
+          fi
+          gh release download "$tag" --repo 2dust/AndroidLibXrayLite --pattern libv2ray.aar --dir V2rayNG/app/libs
+      - name: Apply Pixel Shield interface
+        run: |
+          cp custom/ShieldHome.kt upstream/V2rayNG/app/src/main/java/com/v2ray/ang/ui/mobile/main/
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          root = Path('upstream/V2rayNG/app')
+          p = root / 'src/main/java/com/v2ray/ang/ui/mobile/main/MainActivity.kt'
+          s = p.read_text()
+          old = 'MainScreen(mainViewModel, onAction, onNavigate)'
+          assert s.count(old) == 1
+          p.write_text(s.replace(old, 'ShieldHome(mainViewModel, onAction, onNavigate)'))
+          for p in (root / 'src').rglob('strings.xml'):
+              s = p.read_text()
+              new = re.sub(r'(<string name="app_name"[^>]*>)[^<]*(</string>)', r'\g<1>Pixel Shield VPN\2', s)
+              if s != new: p.write_text(new)
+          p = root / 'src/main/AndroidManifest.xml'
+          p.write_text(p.read_text().replace('android:allowBackup="true"', 'android:allowBackup="false"'))
+          p = root / 'build.gradle.kts'
+          s = p.read_text()
+          assert 'applicationId = "com.v2ray.ang"' in s
+          p.write_text(s.replace('applicationId = "com.v2ray.ang"', 'applicationId = "app.pixelshield.vpn"'))
+          PY
+      - name: Build signed debug APK
+        working-directory: upstream/V2rayNG
+        run: |
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          chmod +x gradlew
+          ./gradlew :app:assembleFdroidDebug -PNDK_VERSION="$NDK_VERSION" --no-daemon
+      - name: Collect APK
+        run: |
+          mkdir -p output
+          apk=$(find upstream/V2rayNG/app/build/outputs/apk -type f -name '*universal*.apk' | head -n 1)
+          test -n "$apk"
+          cp "$apk" output/PixelShieldVPN.apk
+          sha256sum output/PixelShieldVPN.apk > output/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PixelShieldVPN
+          path: output/
+          if-no-files-found: error
+      - name: Archive modified upstream source
+        run: |
+          tar --exclude=.git --exclude=build --exclude=.gradle -czf PixelShield-source.tar.gz upstream
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PixelShield-source
+          path: PixelShield-source.tar.gz
