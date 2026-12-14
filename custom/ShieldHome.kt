@@ -141,16 +141,41 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                     options.inJustDecodeBounds = false
                     options.inSampleSize = sample
                     val bitmap = context.contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, options) }
-                    try { com.v2ray.ang.util.QRCodeDecoder.syncDecodeQRCode(bitmap) }
+                    try {
+                        bitmap?.let { image ->
+                            val pixels = IntArray(image.width * image.height)
+                            image.getPixels(pixels, 0, image.width, 0, 0, image.width, image.height)
+                            ShieldQrDecoder.decodePixels(image.width, image.height, pixels)
+                        }
+                    }
                     finally { bitmap?.recycle() }
                 }.getOrNull()
             }
             if (text.isNullOrBlank()) android.widget.Toast.makeText(context, "QR-код не распознан. Выберите более чёткое изображение.", android.widget.Toast.LENGTH_LONG).show()
-            else { servers = true; settings = false; onAction(MainAction.ImportBatchConfig(text)) }
+            else model.offerShieldScan(text)
         }
     }
     var shareDevice by remember { mutableStateOf(false) }
     var shareRedirect by remember { mutableStateOf(false) }
+    val scannedText by model.shieldScannedText.collectAsStateWithLifecycle()
+    LaunchedEffect(scannedText) {
+        scannedText?.let { text ->
+            link = text
+            reveal = false
+            shareDevice = false
+            shareRedirect = false
+            advancedServers = false
+            settings = false
+            servers = true
+            importOpen = true
+            model.consumeShieldScan(text)
+        }
+    }
+    val alternateScanner = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK) {
+            result.data?.getStringExtra("SCAN_RESULT")?.let { model.offerShieldScan(it) }
+        }
+    }
     var elapsed by remember { mutableStateOf<Long?>(null) }
     var route by remember { mutableStateOf<RouteSample?>(null) }
     var pulse by remember { mutableStateOf<List<RouteSample>>(emptyList()) }
@@ -340,6 +365,11 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                 FilledTonalButton(onClick = {
                     closeImport(); settings = false; servers = true; onAction(MainAction.ImportQRcode)
                 }, modifier = Modifier.fillMaxWidth()) { Text("Сканировать QR-код") }
+                TextButton(onClick = {
+                    closeImport()
+                    runCatching { alternateScanner.launch(Intent(context, com.v2ray.ang.ui.mobile.ScannerActivity::class.java)) }
+                        .onFailure { android.widget.Toast.makeText(context, "Камера недоступна. Выберите QR из галереи.", android.widget.Toast.LENGTH_LONG).show() }
+                }, modifier = Modifier.fillMaxWidth()) { Text("Альтернативная камера") }
                 OutlinedButton(onClick = {
                     closeImport(); gallery.launch("image/*")
                 }, modifier = Modifier.fillMaxWidth()) { Text("QR-код из галереи") }
@@ -506,7 +536,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                 }
                 Column(Modifier.padding(start = 12.dp).weight(1f)) {
                     Text("Pixel Shield", fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                    Text("Личный VPN  ·  5.5", color = colors.onSurfaceVariant, fontSize = 13.sp)
+                    Text("Личный VPN  ·  5.6", color = colors.onSurfaceVariant, fontSize = 13.sp)
                 }
                 TextButton(onClick = { appearance = true }) { Text("◐", fontSize = 25.sp) }
             }
