@@ -72,6 +72,8 @@ jobs:
           cp custom/ShieldQrTest.kt upstream/V2rayNG/app/src/test/java/com/v2ray/ang/ui/mobile/main/
           cp custom/ShieldEngine.kt upstream/V2rayNG/app/src/main/java/com/v2ray/ang/ui/mobile/main/
           cp custom/ShieldEngineTest.kt upstream/V2rayNG/app/src/test/java/com/v2ray/ang/ui/mobile/main/
+          cp custom/ShieldServerOrder.kt upstream/V2rayNG/app/src/main/java/com/v2ray/ang/ui/mobile/main/
+          cp custom/ShieldServerOrderTest.kt upstream/V2rayNG/app/src/test/java/com/v2ray/ang/ui/mobile/main/
           python3 - <<'PY'
           from pathlib import Path
           import re
@@ -404,6 +406,64 @@ jobs:
 
           ''' + anchor)
           vm.write_text(s)
+          # Explicit all-subscription real tests. Retain the results of this
+          # batch separately from historical TCP tests, without deleting profiles.
+          s = vm.read_text()
+          s = replace_once(s, 'if (MmkvManager.decodeSettingsBool(AppConfig.PREF_GROUP_ALL_DISPLAY)) {', 'run { // Shield always exposes the all-subscriptions group')
+          anchor = '    fun testAllRealPing(onlyTcp: Boolean = false) {'
+          s = replace_once(s, anchor, '''    private val _shieldScanResults = MutableStateFlow<Map<String, Long>>(emptyMap())
+              internal val shieldScanResults = _shieldScanResults.asStateFlow()
+              private val _shieldScanTotal = MutableStateFlow(0)
+              internal val shieldScanTotal = _shieldScanTotal.asStateFlow()
+              private val _shieldScanPreparing = MutableStateFlow(false)
+              internal val shieldScanPreparing = _shieldScanPreparing.asStateFlow()
+              private var shieldScanRequestId: String? = null
+              private var shieldScanPreparingJob: Job? = null
+
+              internal fun startShieldScan(allGroups: Boolean) {
+                  if (uiState.value.isTesting || _shieldScanPreparing.value) return
+                  val group = if (allGroups) "" else uiState.value.selectedGroupId
+                  _shieldScanPreparing.value = true
+                  shieldScanPreparingJob = viewModelScope.launch {
+                      try {
+                          val list = withContext(ioDispatcher) { loadGroup(group, forceRefresh = true) }
+                          if (list.isEmpty()) {
+                              toast("Нет профилей для проверки")
+                              return@launch
+                          }
+                          if (uiState.value.isTesting) return@launch
+                          if (allGroups) subscriptionIdChanged("")
+                          testAllRealPing(false, group, list)
+                      } finally {
+                          _shieldScanPreparing.value = false
+                      }
+                  }
+              }
+
+              internal fun cancelShieldScan() {
+                  shieldScanPreparingJob?.cancel()
+                  cancelAllPing()
+              }
+
+              fun testAllRealPing(onlyTcp: Boolean = false, shieldGroup: String? = null,
+                                  shieldServers: List<ServersCache>? = null) {''')
+          s = replace_once(s, '        val groupId = uiState.value.selectedGroupId\n        val servers = currentServers()', '        val groupId = shieldGroup ?: uiState.value.selectedGroupId\n        val servers = shieldServers ?: currentServers()')
+          s = replace_once(s, '        val request = testRequests.beginBulk(groupId)', '''        val request = testRequests.beginBulk(groupId)
+                  if (shieldServers != null) {
+                      _shieldScanResults.value = emptyMap()
+                      _shieldScanTotal.value = serverGuids.size
+                      shieldScanRequestId = request.id
+                  } else {
+                      shieldScanRequestId = null
+                  }''')
+          s = replace_once(s, 'serverGuids = if (uiState.value.searchQuery.isNotEmpty()) serverGuids else emptyList(),', 'serverGuids = if (shieldServers != null || uiState.value.searchQuery.isNotEmpty()) serverGuids else emptyList(),')
+          s = replace_once(s, '                queueTestResult(event.result, request)', '''                if (shieldScanRequestId == event.requestId) {
+                              _shieldScanResults.update { it + (event.result.guid to event.result.delayMillis) }
+                          }
+                          queueTestResult(event.result, request)''')
+          s = replace_once(s, '        testRequests.cancelBulk()\n        testRequests.invalidateCurrent()', '        shieldScanRequestId = null\n        testRequests.cancelBulk()\n        testRequests.invalidateCurrent()')
+          s = replace_once(s, '        if (testRequests.completeBulk(requestId) == null) return\n        resetTestStatus()', '        if (testRequests.completeBulk(requestId) == null) return\n        if (shieldScanRequestId == requestId) shieldScanRequestId = null\n        resetTestStatus()')
+          vm.write_text(s)
           # Record the moment the real Android VPN interface is established.
           service = root / 'src/main/java/com/v2ray/ang/service/CoreVpnService.kt'
           s = service.read_text()
@@ -462,8 +522,8 @@ jobs:
           manifest.write_text(s.replace('android:icon="@mipmap/ic_launcher"', 'android:icon="@drawable/shield_legacy"'))
           gradle = root / 'build.gradle.kts'
           s = gradle.read_text()
-          s = re.sub(r'versionCode = 766\b', 'versionCode = 781', s)
-          s = s.replace('versionName = "2.4.6"', 'versionName = "6.0.1-beta.1"')
+          s = re.sub(r'versionCode = 766\b', 'versionCode = 782', s)
+          s = s.replace('versionName = "2.4.6"', 'versionName = "6.0.2-beta.1"')
           s = replace_once(s, 'dependencies {', 'dependencies {\n    implementation("org.yaml:snakeyaml:2.7")\n    implementation("com.journeyapps:zxing-android-embedded:4.3.0")')
           gradle.write_text(s)
           PY
@@ -472,7 +532,7 @@ jobs:
         run: |
           echo "sdk.dir=$ANDROID_HOME" > local.properties
           chmod +x gradlew
-          ./gradlew :app:testFdroidDebugUnitTest --tests "*ShieldPolicyTest" --tests "*ShieldImportTest" --tests "*ShieldSubscriptionPolicyTest" --tests "*ShieldQrTest" --tests "*ShieldEngineTest" -PNDK_VERSION="$NDK_VERSION" --no-daemon
+          ./gradlew :app:testFdroidDebugUnitTest --tests "*ShieldPolicyTest" --tests "*ShieldImportTest" --tests "*ShieldSubscriptionPolicyTest" --tests "*ShieldQrTest" --tests "*ShieldEngineTest" --tests "*ShieldServerOrderTest" -PNDK_VERSION="$NDK_VERSION" --no-daemon
           ./gradlew :app:assembleFdroidDebug -PNDK_VERSION="$NDK_VERSION" --no-daemon
       - name: Collect APK
         run: |
@@ -487,13 +547,13 @@ jobs:
           "$tools/apksigner" verify --verbose output/PixelShieldVPN.apk
           "$tools/aapt" dump badging output/PixelShieldVPN.apk | sed -n '1p'
           "$tools/aapt" dump badging output/PixelShieldVPN.apk | grep -q "name='app.pixelshield.vpn.fdroid'"
-          "$tools/aapt" dump badging output/PixelShieldVPN.apk | grep -q "versionName='6.0.1-beta.1'"
+          "$tools/aapt" dump badging output/PixelShieldVPN.apk | grep -q "versionName='6.0.2-beta.1'"
           "$tools/aapt" dump xmltree output/PixelShieldVPN.apk AndroidManifest.xml > /tmp/shield-manifest.txt
           grep -q 'com.journeyapps.barcodescanner.CaptureActivity' /tmp/shield-manifest.txt
           grep -q 'android.permission.CAMERA' /tmp/shield-manifest.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: PixelShieldVPN-v6.0.1-beta
+          name: PixelShieldVPN-v6.0.2-beta
           path: output/
           if-no-files-found: error
       - name: Collect and verify ARM64 edition
@@ -507,7 +567,7 @@ jobs:
           sha256sum output-arm64/PixelShieldVPN-arm64.apk > output-arm64/SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: PixelShieldVPN-v6.0.1-beta-arm64
+          name: PixelShieldVPN-v6.0.2-beta-arm64
           path: output-arm64/
           if-no-files-found: error
       - name: Archive modified upstream source
@@ -515,5 +575,5 @@ jobs:
           tar --exclude=.git --exclude=build --exclude=.gradle -czf PixelShield-source.tar.gz upstream
       - uses: actions/upload-artifact@v4
         with:
-          name: PixelShield-source-v6.0.1-beta
+          name: PixelShield-source-v6.0.2-beta
           path: PixelShield-source.tar.gz
