@@ -120,8 +120,8 @@ jobs:
           manifest.write_text(s.replace('android:icon="@mipmap/ic_launcher"', 'android:icon="@drawable/shield_legacy"'))
           gradle = root / 'build.gradle.kts'
           s = gradle.read_text()
-          s = re.sub(r'versionCode = 766\b', 'versionCode = 767', s)
-          s = s.replace('versionName = "2.4.6"', 'versionName = "2.0.0"')
+          s = re.sub(r'versionCode = 766\b', 'versionCode = 768', s)
+          s = s.replace('versionName = "2.4.6"', 'versionName = "3.0.0"')
           gradle.write_text(s)
           PY
       - name: Build signed debug APK
@@ -139,7 +139,7 @@ jobs:
           sha256sum output/PixelShieldVPN.apk > output/SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: PixelShieldVPN-v2
+          name: PixelShieldVPN-v3
           path: output/
           if-no-files-found: error
       - name: Archive modified upstream source
@@ -147,5 +147,5 @@ jobs:
           tar --exclude=.git --exclude=build --exclude=.gradle -czf PixelShield-source.tar.gz upstream
       - uses: actions/upload-artifact@v4
         with:
-          name: PixelShield-source-v2
+          name: PixelShield-source-v3
           path: PixelShield-source.tar.gz
