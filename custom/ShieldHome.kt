@@ -5,6 +5,14 @@ import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.SystemClock
+import android.os.PowerManager
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import com.v2ray.ang.handler.SettingsManager
+import kotlinx.coroutines.withTimeoutOrNull
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
@@ -45,22 +53,24 @@ import java.io.File
 import java.util.Locale
 
 private const val SESSION_FILE = "shield-vpn-session"
-private data class RouteSample(val vpn: Boolean, val validated: Boolean, val internet: Boolean, val transport: String)
+private data class RouteSample(val vpn: Boolean, val validated: Boolean, val internet: Boolean, val transport: String, val dnsCount: Int = 0, val ipv6Default: Boolean = false)
 
 private fun routeSample(context: Context): RouteSample {
     return runCatching {
         val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        val caps = manager.getNetworkCapabilities(manager.activeNetwork)
+        val network = manager.activeNetwork
+        val caps = manager.getNetworkCapabilities(network)
+        val properties = manager.getLinkProperties(network)
         val vpn = caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
         RouteSample(vpn, caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true,
             caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true,
             when {
-                vpn -> "VPN"
                 caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true -> "Wi-Fi"
                 caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true -> "Мобильная сеть"
                 caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true -> "Ethernet"
+                vpn -> "VPN (тип сети неизвестен)"
                 else -> "Нет данных"
-            })
+            }, properties?.dnsServers?.size ?: 0, properties?.routes?.any { it.isDefaultRoute && it.destination.address is java.net.Inet6Address } == true)
     }.getOrElse { RouteSample(false, false, false, "Нет данных") }
 }
 
@@ -75,6 +85,19 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
     val colors = MaterialTheme.colorScheme
     val accent = colors.tertiary
     var servers by rememberSaveable { mutableStateOf(false) }
+    var advancedServers by rememberSaveable { mutableStateOf(false) }
+    var settings by rememberSaveable { mutableStateOf(false) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val prefs = remember(context) { context.getSharedPreferences("shield_brain", Context.MODE_PRIVATE) }
+    var eco by remember { mutableStateOf(prefs.getBoolean("eco", true)) }
+    var autoRecovery by remember { mutableStateOf(prefs.getBoolean("recovery", false)) }
+    var memoryRevision by remember { mutableStateOf(0) }
+    var recoveryMessage by remember { mutableStateOf("Ожидание диагностики") }
+    var confirmRecovery by remember { mutableStateOf(false) }
+    val profilesFlow = remember(state.selectedGroupId) { model.serversForGroup(state.selectedGroupId) }
+    val profiles by profilesFlow.collectAsStateWithLifecycle()
+    val chosen = profiles.firstOrNull { it.guid == state.selectedGuid }
+
     var importOpen by remember { mutableStateOf(false) }
     var link by remember { mutableStateOf("") }
     var reveal by remember { mutableStateOf(false) }
@@ -85,34 +108,179 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
     val running = state.isRunning
     val hasProfile = !state.selectedGuid.isNullOrEmpty()
 
-    LaunchedEffect(running) {
+    LaunchedEffect(running, state.selectedGuid, eco, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
         elapsed = null
         pulse = emptyList()
         route = null
-        var sampleTick = 0
+        var lastSample = 0L
         while (true) {
             val now = SystemClock.elapsedRealtime()
             elapsed = if (running) withContext(Dispatchers.IO) {
                 runCatching { File(context.noBackupFilesDir, SESSION_FILE).readText().trim().toLong() }
                     .getOrNull()?.takeIf { it > 0 && it <= now }?.let { (now - it) / 1000 }
             } else null
-            if (sampleTick % 5 == 0) {
+            val saver = (context.getSystemService(Context.POWER_SERVICE) as PowerManager).isPowerSaveMode
+            val interval = if (eco && saver) 20000L else if (eco) 10000L else 5000L
+            if (lastSample == 0L || now - lastSample >= interval) {
+                lastSample = now
                 val current = withContext(Dispatchers.IO) { routeSample(context) }
                 route = current
-                if (running) pulse = (pulse + current).takeLast(12)
+                if (running) {
+                    pulse = (pulse + current).takeLast(12)
+                    val guid = state.selectedGuid
+                    if (!guid.isNullOrBlank() && current.vpn && current.internet) {
+                        val key = memoryKey(guid, current.transport)
+                        val total = prefs.getInt(key + "_n", 0).coerceIn(0, 1000)
+                        val good = prefs.getInt(key + "_g", 0).coerceIn(0, total)
+                        // A bounded rolling approximation, not an absolute security score.
+                        val nextTotal = if (total >= 1000) 501 else total + 1
+                        val nextGood = (if (total >= 1000) good / 2 else good) + if (current.validated) 1 else 0
+                        prefs.edit().putInt(key + "_n", nextTotal).putInt(key + "_g", nextGood).apply()
+                        memoryRevision++
+                    }
+                }
             }
-            sampleTick = (sampleTick + 1) % 5
-            delay(1000)
+            delay(if (running) 1000 else 5000)
+        }
         }
     }
 
-    BackHandler(enabled = servers) { servers = false }
+    // Optional real connectivity tests, only while the UI is visible.
+    // Never start a stopped VPN, never rotate servers automatically, and allow at most
+    // one restart per visible monitoring session. The tests use upstream test settings.
+    LaunchedEffect(running, autoRecovery, state.selectedGuid, lifecycle) {
+        if (!running || !autoRecovery) return@LaunchedEffect
+        val guid = state.selectedGuid
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            var consecutive = 0
+            var attempted = false
+            while (true) {
+                delay(60000)
+                val before = model.uiState.value
+                if (!before.isRunning || before.selectedGuid != guid || before.isTesting || !SettingsManager.isVpnMode()) continue
+                val sample = withContext(Dispatchers.IO) { routeSample(context) }
+                if (!sample.vpn || !sample.internet) { consecutive = 0; recoveryMessage = "Нет подходящего VPN-маршрута для проверки"; continue }
+                if (attempted) continue
+                onAction(MainAction.TestCurrentServer)
+                val result = withTimeoutOrNull(25000L) {
+                    delay(1000)
+                    var answer: MainStatus.ConnectionTest? = null
+                    while (answer == null) {
+                        val current = model.uiState.value
+                        if (!current.isRunning || current.selectedGuid != guid) return@withTimeoutOrNull null
+                        answer = current.status as? MainStatus.ConnectionTest
+                        if (answer == null || current.isTesting) { answer = null; delay(500) }
+                    }
+                    answer
+                }
+                if (result == null) { consecutive = 0; recoveryMessage = "Тест не завершён"; continue }
+                consecutive = if (result.result.delayMillis < 0) consecutive + 1 else 0
+                recoveryMessage = if (consecutive == 0) "Последний тест успешен" else "Неудачных тестов подряд: $consecutive"
+                val current = model.uiState.value
+                if (consecutive >= 2 && current.isRunning && current.selectedGuid == guid && SettingsManager.isVpnMode()) {
+                    // Ask rather than silently interrupting traffic; always-on/lockdown is controlled by Android.
+                    attempted = true
+                    confirmRecovery = true
+                    recoveryMessage = "Два неудачных теста: предложено восстановление"
+                }
+            }
+        }
+    }
+
+    BackHandler(enabled = servers || settings) {
+        if (advancedServers) advancedServers = false else { servers = false; settings = false }
+    }
+    if (settings) {
+        Scaffold(containerColor = colors.background) { padding ->
+            Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(20.dp)) {
+                TextButton(onClick = { settings = false }) { Text("‹  Главная") }
+                Text("Настройки Shield", fontSize = 30.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(18.dp))
+                ShieldToggle("Battery Sense", "Реже проверять сеть при экономии энергии. Диагностика приостанавливается вне открытого экрана.", eco) {
+                    eco = it; prefs.edit().putBoolean("eco", it).apply()
+                }
+                Spacer(Modifier.height(10.dp))
+                ShieldToggle("Smart Recovery", "Проверка соединения раз в минуту на открытом экране. После двух ошибок предложит перезапуск. Использует заданный в настройках адрес проверки.", autoRecovery) {
+                    autoRecovery = it; prefs.edit().putBoolean("recovery", it).apply()
+                }
+                Spacer(Modifier.height(10.dp))
+                ShieldCard("Privacy Radar", "Проверить постоянный VPN и блокировку без VPN", "Android") { context.startActivity(Intent(Settings.ACTION_VPN_SETTINGS)) }
+                Spacer(Modifier.height(10.dp))
+                ShieldCard("Раздельное туннелирование", "Выбор приложений", "Открыть") { onNavigate(MainDestination.PerAppProxy) }
+                Spacer(Modifier.height(10.dp))
+                ShieldCard("Подписки", "Управление и обновление", "Открыть") { onNavigate(MainDestination.Subscriptions) }
+                Spacer(Modifier.height(10.dp))
+                ShieldCard("Маршрутизация", "Правила подключения", "Открыть") { onNavigate(MainDestination.Routing) }
+                Spacer(Modifier.height(10.dp))
+                ShieldCard("Расширенные настройки", "Настройки ядра Xray / v2rayNG", "Открыть") { onNavigate(MainDestination.Settings) }
+                Spacer(Modifier.height(10.dp))
+                ShieldCard("Сброс Network Brain", "Удаляет только локальные оценки сети", "Сбросить") {
+                    val editor = prefs.edit()
+                    prefs.all.keys.filter { it.startsWith("score_") }.forEach { editor.remove(it) }
+                    editor.apply(); memoryRevision++
+                }
+            }
+        }
+        return
+    }
+    if (servers && !advancedServers) {
+        val category = route?.transport ?: "Нет данных"
+        val revision = memoryRevision
+        val best = remember(profiles, category, revision) {
+            profiles.mapNotNull { item ->
+                val key = memoryKey(item.guid, category)
+                val n = prefs.getInt(key + "_n", 0)
+                val good = prefs.getInt(key + "_g", 0)
+                if (n >= 5) item to (good + 2.0) / (n + 4.0) else null
+            }.maxByOrNull { it.second }?.first
+        }
+        Scaffold(containerColor = colors.background) { padding ->
+            Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
+                TextButton(onClick = { servers = false }) { Text("‹  Главная") }
+                Text("Серверы", fontSize = 30.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(8.dp))
+                Text("Network Brain · $category", color = colors.onSurfaceVariant)
+                if (best != null) {
+                    ShieldCard("Рекомендация", best.profile.remarks.ifBlank { "Сервер" }, "Выбрать") { onAction(MainAction.SelectServer(best.guid)) }
+                } else Text("Рекомендация появится после локальных наблюдений.", fontSize = 13.sp, color = colors.onSurfaceVariant)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    TextButton(onClick = { onAction(MainAction.UpdateSubscriptions) }) { Text("Обновить") }
+                    TextButton(onClick = { advancedServers = true }) { Text("Все инструменты") }
+                }
+                var groupsOpen by remember { mutableStateOf(false) }
+                Box {
+                    OutlinedButton(onClick = { groupsOpen = true }) { Text(state.groups.firstOrNull { it.id == state.selectedGroupId }?.remarks ?: "Группа серверов") }
+                    DropdownMenu(expanded = groupsOpen, onDismissRequest = { groupsOpen = false }) {
+                        state.groups.forEach { group -> DropdownMenuItem(text = { Text(group.remarks.ifBlank { "Все" }) },
+                            onClick = { groupsOpen = false; onAction(MainAction.SelectGroup(group.id)) }) }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(profiles, key = { it.guid }) { item ->
+                        val key = memoryKey(item.guid, category)
+                        val n = prefs.getInt(key + "_n", 0)
+                        val g = prefs.getInt(key + "_g", 0)
+                        val stats = if (n >= 5) " · ${100 * g / n}% успешных наблюдений ($n)" else " · мало данных"
+                        val latency = if (item.testDelayMillis > 0) " · ${item.testDelayMillis} мс" else ""
+                        ShieldCard(item.profile.remarks.ifBlank { "Сервер" }, item.profile.configType.name + latency + stats,
+                            if (item.guid == state.selectedGuid) "Выбран" else "Выбрать", item.guid != state.selectedGuid) {
+                            onAction(MainAction.SelectServer(item.guid))
+                        }
+                    }
+                }
+                TextButton(onClick = { advancedServers = true }) { Text("Импорт, редактирование и проверка серверов") }
+            }
+        }
+        return
+    }
     if (servers) {
         Column(Modifier.fillMaxSize()) {
             Surface(color = colors.surfaceContainer) {
                 Row(Modifier.fillMaxWidth().statusBarsPadding().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = { servers = false }) { Text("‹  Главная") }
-                    Text("Серверы", fontWeight = FontWeight.SemiBold)
+                    TextButton(onClick = { advancedServers = false }) { Text("‹  Серверы") }
+                    Text("Расширенные", fontWeight = FontWeight.SemiBold)
                 }
             }
             Box(Modifier.weight(1f)) { MainScreen(model, onAction, onNavigate) }
@@ -127,7 +295,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                     horizontalArrangement = Arrangement.SpaceEvenly) {
                     Button(onClick = {}, colors = ButtonDefaults.buttonColors(containerColor = colors.primaryContainer, contentColor = colors.onPrimaryContainer)) { Text("Главная") }
                     TextButton(onClick = { servers = true }) { Text("Серверы") }
-                    TextButton(onClick = { onNavigate(MainDestination.Settings) }) { Text("Настройки") }
+                    TextButton(onClick = { settings = true }) { Text("Настройки") }
                 }
             }
         }
@@ -143,9 +311,9 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                 }
                 Column(Modifier.padding(start = 12.dp).weight(1f)) {
                     Text("Pixel Shield", fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                    Text("Личный VPN  ·  2.0", color = colors.onSurfaceVariant, fontSize = 13.sp)
+                    Text("Личный VPN  ·  3.0", color = colors.onSurfaceVariant, fontSize = 13.sp)
                 }
-                TextButton(onClick = { onNavigate(MainDestination.Settings) }) { Text("•••", fontSize = 22.sp) }
+                TextButton(onClick = { settings = true }) { Text("•••", fontSize = 22.sp) }
             }
             Spacer(Modifier.height(24.dp))
             Text(if (running) "VPN запущен" else "VPN отключён", fontSize = 28.sp, fontWeight = FontWeight.SemiBold,
@@ -187,7 +355,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("Пульс соединения", fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
-                            Text("Локальная диагностика Android", fontSize = 12.sp, color = colors.onSurfaceVariant)
+                            Text("Локальная диагностика Android · Battery Sense", fontSize = 12.sp, color = colors.onSurfaceVariant)
                         }
                         TextButton(onClick = { pulseOpen = !pulseOpen }) { Text(if (pulseOpen) "Свернуть" else "Что это?") }
                     }
@@ -211,18 +379,30 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                         fontSize = 12.sp, color = colors.onSurfaceVariant)
                     if (pulseOpen) {
                         Spacer(Modifier.height(8.dp))
-                        Text("Каждые 5 секунд фиксируется состояние сети приложения. Зелёный: Android видит VPN и доступ к интернету; янтарный: есть сетевой маршрут, но оба признака не подтверждены; красный: нет признака интернета. Серый: ещё нет измерения. Данные не отправляются нашим кодом на сервер и не доказывают отсутствие утечек. При исключении самого VPN-клиента его маршрут может отличаться от других приложений.",
+                        Text("Каждые 5–20 секунд на открытом экране фиксируется состояние сети приложения. В режиме экономии проверки реже. Зелёный: Android видит VPN и доступ к интернету; янтарный: есть сетевой маршрут, но оба признака не подтверждены; красный: нет признака интернета. Серый: ещё нет измерения. Данные не отправляются нашим кодом на сервер и не доказывают отсутствие утечек. При исключении самого VPN-клиента его маршрут может отличаться от других приложений.",
                             fontSize = 13.sp, color = colors.onSurfaceVariant)
                     }
                 }
             }
             Spacer(Modifier.height(12.dp))
-            ShieldCard("Сервер", if (hasProfile) "Профиль выбран" else "Добавьте VLESS или подписку", "Выбрать") { servers = true }
+            ShieldCard("Сервер", if (hasProfile) chosen?.profile?.remarks?.ifBlank { "Профиль выбран" } ?: "Профиль выбран" else "Добавьте VLESS или подписку", "Выбрать") { servers = true }
             Spacer(Modifier.height(8.dp))
             ShieldCard("Подписка", "Импорт VLESS или HTTPS", "Добавить") { importOpen = true }
             Spacer(Modifier.height(8.dp))
             ShieldCard("Проверка соединения", if (running) model.formatStatus(state.status) else "Доступно после запуска", "Тест", enabled = running) { onAction(MainAction.TestCurrentServer) }
             Spacer(Modifier.height(16.dp))
+            ShieldCard("Smart Recovery", if (autoRecovery) recoveryMessage else "По желанию: проверка и предложение восстановления", "Настроить") { settings = true }
+            Spacer(Modifier.height(8.dp))
+            if (running) {
+                ShieldCard("Восстановление", "Перезапуск выбранного профиля может временно прервать связь", "Перезапуск") { confirmRecovery = true }
+                Spacer(Modifier.height(8.dp))
+            }
+            val radar = route
+            ShieldCard("Privacy Radar", if (radar == null) "Нет измерения" else
+                "Маршрут: ${radar.transport} · VPN: ${if (radar.vpn) "виден" else "не виден"} · DNS: ${radar.dnsCount} · IPv6-маршрут: ${if (radar.ipv6Default) "есть" else "нет"}",
+                "Android") { context.startActivity(Intent(Settings.ACTION_VPN_SETTINGS)) }
+            Text("Сведения о маршруте приложения, а не тест на утечки.", fontSize = 12.sp, color = colors.onSurfaceVariant)
+            Spacer(Modifier.height(12.dp))
             Text("Защита", Modifier.fillMaxWidth().padding(start = 4.dp), fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(8.dp))
             ShieldCard("Постоянный VPN", "Системная блокировка соединений без VPN", "Android") { context.startActivity(Intent(Settings.ACTION_VPN_SETTINGS)) }
@@ -231,6 +411,16 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
             Spacer(Modifier.height(18.dp))
             Text("Независимый клиент • v2rayNG / Xray", color = colors.onSurfaceVariant, fontSize = 12.sp, textAlign = TextAlign.Center)
         }
+    }
+    if (confirmRecovery && running) {
+        AlertDialog(onDismissRequest = { confirmRecovery = false },
+            title = { Text("Восстановить соединение?") },
+            text = { Text("Перезапуск VPN может временно открыть обычное соединение, если в Android не включена блокировка без VPN. Продолжить?") },
+            confirmButton = { TextButton(onClick = {
+                confirmRecovery = false
+                if (model.uiState.value.isRunning) onAction(MainAction.RestartService)
+            }) { Text("Перезапуск") } },
+            dismissButton = { TextButton(onClick = { confirmRecovery = false }) { Text("Отмена") } })
     }
     if (importOpen) {
         AlertDialog(onDismissRequest = { importOpen = false; link = ""; reveal = false }, title = { Text("Добавить подписку") },
@@ -265,6 +455,23 @@ private fun ShieldCard(title: String, subtitle: String, action: String, enabled:
                 Text(subtitle, fontSize = 13.sp, color = colors.onSurfaceVariant)
             }
             TextButton(onClick = onClick, enabled = enabled) { Text(action) }
+        }
+    }
+}
+
+private fun memoryKey(guid: String, transport: String): String = "score_" + guid + "_" + transport
+
+@Composable
+private fun ShieldToggle(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Card(colors = CardDefaults.cardColors(containerColor = colors.surfaceContainer), shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
+        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(title, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                Text(subtitle, fontSize = 13.sp, color = colors.onSurfaceVariant)
+            }
+            Spacer(Modifier.width(10.dp))
+            Switch(checked = checked, onCheckedChange = onChange)
         }
     }
 }
