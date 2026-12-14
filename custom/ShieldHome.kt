@@ -307,7 +307,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                 TextButton(onClick = { closeImport(); onNavigate(MainDestination.Subscriptions) }) {
                     Text("Настройки подписок / User-Agent")
                 }
-                Text("Поддерживаются форматы ядра Xray. Не публикуйте личные ссылки.", fontSize = 12.sp, color = colors.onSurfaceVariant)
+                Text("Поддерживаются форматы Xray, Base64 и совместимые узлы Clash / sing-box. При ручном импорте неподдерживаемые узлы пропускаются. Правила маршрутизации других клиентов не переносятся. Не публикуйте личные ссылки.", fontSize = 12.sp, color = colors.onSurfaceVariant)
             } },
             confirmButton = { TextButton(enabled = link.isNotBlank(), onClick = {
                 val value = link.trim().trimStart('\uFEFF').trim()
@@ -459,7 +459,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                 }
                 Column(Modifier.padding(start = 12.dp).weight(1f)) {
                     Text("Pixel Shield", fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                    Text("Личный VPN  ·  5.1", color = colors.onSurfaceVariant, fontSize = 13.sp)
+                    Text("Личный VPN  ·  5.2", color = colors.onSurfaceVariant, fontSize = 13.sp)
                 }
                 TextButton(onClick = { appearance = true }) { Text("◐", fontSize = 25.sp) }
             }
