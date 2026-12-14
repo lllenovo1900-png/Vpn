@@ -1,0 +1,153 @@
+name: Test Pixel Shield APK on Android
+
+on:
+  workflow_run:
+    workflows: ["Build Pixel Shield APK"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      build_run_id:
+        description: "Successful APK build run ID"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  smoke:
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Download built APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.build_run_id || github.event.workflow_run.id }}
+        run: |
+          mkdir -p downloaded-apk
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --pattern 'PixelShieldVPN-v*' --dir downloaded-apk
+          test -n "$(find downloaded-apk -name PixelShieldVPN.apk -print -quit)"
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Prepare smoke test
+        run: |
+          cat > shield_smoke.py <<'PY'
+          import pathlib, re, subprocess, time, xml.etree.ElementTree as ET
+          
+          PKG = "app.pixelshield.vpn.fdroid"
+          OUT = pathlib.Path("smoke-report")
+          OUT.mkdir(exist_ok=True)
+          report = []
+          
+          def adb(*args, check=True):
+              return subprocess.run(["adb", *args], check=check, stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT, timeout=60).stdout
+          
+          def screenshot(name):
+              (OUT / (name + ".png")).write_bytes(adb("exec-out", "screencap", "-p"))
+          
+          def nodes():
+              adb("shell", "uiautomator", "dump", "/sdcard/shield-ui.xml", check=False)
+              return ET.fromstring(adb("shell", "cat", "/sdcard/shield-ui.xml")).iter("node")
+          
+          def find(label, timeout=35):
+              end = time.monotonic() + timeout
+              while time.monotonic() < end:
+                  try:
+                      for n in nodes():
+                          if n.get("text") == label or n.get("content-desc") == label:
+                              b = list(map(int, re.findall(r"\d+", n.get("bounds", ""))))
+                              if len(b) == 4 and b[2] > b[0] and b[3] > b[1]:
+                                  return ((b[0]+b[2])//2, (b[1]+b[3])//2)
+                  except (ET.ParseError, subprocess.SubprocessError):
+                      pass
+                  time.sleep(1)
+              raise AssertionError("UI element missing: " + label)
+          
+          def tap(label):
+              x,y = find(label)
+              adb("shell", "input", "tap", str(x), str(y))
+          
+          def activity(fragment, timeout=30):
+              end = time.monotonic() + timeout
+              while time.monotonic() < end:
+                  text = adb("shell", "dumpsys", "activity", "activities").decode(errors="replace")
+                  resumed = [l for l in text.splitlines() if "ResumedActivity" in l or "topResumedActivity" in l]
+                  if any(fragment in l for l in resumed):
+                      return
+                  time.sleep(1)
+              raise AssertionError("Expected foreground activity: " + fragment)
+          
+          def passed(name):
+              report.append("PASS " + name)
+              print(report[-1], flush=True)
+          
+          try:
+              apk = next(pathlib.Path("downloaded-apk").rglob("PixelShieldVPN.apk"))
+              adb("install", "-g", str(apk))
+              passed("Install universal APK")
+              adb("logcat", "-c")
+              adb("shell", "monkey", "-p", PKG, "-c", "android.intent.category.LAUNCHER", "1")
+              find("Серверы")
+              screenshot("01-home")
+              passed("Launch and render home")
+              tap("Серверы")
+              find("+ Добавить")
+              passed("Navigate to servers")
+              tap("QR-код")
+              activity("com.journeyapps.barcodescanner.CaptureActivity")
+              time.sleep(3)
+              screenshot("02-camera")
+              passed("Open ZXing camera activity")
+              adb("shell", "input", "keyevent", "4")
+              find("+ Добавить")
+              tap("+ Добавить")
+              find("Добавить подключение")
+              screenshot("03-import")
+              passed("Return from camera and open import dialog")
+              tap("Отмена")
+              adb("shell", "input", "keyevent", "4")
+              find("Настройки")
+              tap("Настройки")
+              find("Настройки Shield")
+              screenshot("04-settings")
+              passed("Navigate to settings")
+              adb("shell", "input", "keyevent", "4")
+              find("Серверы")
+              passed("Return home")
+          finally:
+              logs = adb("logcat", "-d", "-b", "crash", check=False).decode(errors="replace")
+              (OUT / "crash-log.txt").write_text(logs)
+              try:
+                  screenshot("last-screen")
+              except Exception:
+                  pass
+              if PKG in logs:
+                  report.append("FAIL app process appears in Android crash buffer")
+              (OUT / "results.txt").write_text("\n".join(report) + "\n")
+              if PKG in logs:
+                  raise AssertionError("App crash detected")
+          PY
+      - name: Install and exercise APK
+        uses: reactivecircus/android-emulator-runner@v2.38.0
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back emulated
+          disable-animations: true
+          script: python3 shield_smoke.py
+      - name: Save screenshots and test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Shield-Android-smoke-report
+          path: smoke-report/
+          if-no-files-found: warn
