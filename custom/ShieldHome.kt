@@ -22,6 +22,9 @@ import com.v2ray.ang.handler.SettingsManager
 import kotlinx.coroutines.withTimeoutOrNull
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -125,6 +128,27 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
     var importOpen by remember { mutableStateOf(false) }
     var link by remember { mutableStateOf("") }
     var reveal by remember { mutableStateOf(false) }
+    val galleryScope = rememberCoroutineScope()
+    val gallery = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) galleryScope.launch {
+            val text = withContext(Dispatchers.IO) {
+                runCatching {
+                    val options = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    context.contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, options) }
+                    require(options.outWidth > 0 && options.outHeight > 0)
+                    var sample = 1
+                    while (maxOf(options.outWidth, options.outHeight) / sample > 2400) sample *= 2
+                    options.inJustDecodeBounds = false
+                    options.inSampleSize = sample
+                    val bitmap = context.contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, options) }
+                    try { com.v2ray.ang.util.QRCodeDecoder.syncDecodeQRCode(bitmap) }
+                    finally { bitmap?.recycle() }
+                }.getOrNull()
+            }
+            if (text.isNullOrBlank()) android.widget.Toast.makeText(context, "QR-код не распознан. Выберите более чёткое изображение.", android.widget.Toast.LENGTH_LONG).show()
+            else { servers = true; settings = false; onAction(MainAction.ImportBatchConfig(text)) }
+        }
+    }
     var shareDevice by remember { mutableStateOf(false) }
     var elapsed by remember { mutableStateOf<Long?>(null) }
     var route by remember { mutableStateOf<RouteSample?>(null) }
@@ -307,6 +331,9 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                     closeImport(); settings = false; servers = true; onAction(MainAction.ImportQRcode)
                 }, modifier = Modifier.fillMaxWidth()) { Text("Сканировать QR-код") }
                 OutlinedButton(onClick = {
+                    closeImport(); gallery.launch("image/*")
+                }, modifier = Modifier.fillMaxWidth()) { Text("QR-код из галереи") }
+                OutlinedButton(onClick = {
                     closeImport(); settings = false; servers = true; onAction(MainAction.ImportClipboard)
                 }, modifier = Modifier.fillMaxWidth()) { Text("Импорт из буфера обмена") }
                 OutlinedButton(onClick = {
@@ -460,15 +487,15 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
         Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Surface(color = colors.tertiaryContainer, shape = RoundedCornerShape(18.dp), modifier = Modifier.size(48.dp)) {
+                Surface(color = colors.surfaceContainerHigh, shape = RoundedCornerShape(18.dp), modifier = Modifier.size(48.dp)) {
                     Box(contentAlignment = Alignment.Center) {
-                        Icon(painter = androidx.compose.ui.res.painterResource(com.v2ray.ang.R.drawable.shield_brand), contentDescription = null,
-                            modifier = Modifier.size(32.dp), tint = colors.onTertiaryContainer)
+                        androidx.compose.foundation.Image(painter = androidx.compose.ui.res.painterResource(com.v2ray.ang.R.drawable.shield_logo), contentDescription = null,
+                            modifier = Modifier.size(40.dp))
                     }
                 }
                 Column(Modifier.padding(start = 12.dp).weight(1f)) {
                     Text("Pixel Shield", fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                    Text("Личный VPN  ·  5.3", color = colors.onSurfaceVariant, fontSize = 13.sp)
+                    Text("Личный VPN  ·  5.4", color = colors.onSurfaceVariant, fontSize = 13.sp)
                 }
                 TextButton(onClick = { appearance = true }) { Text("◐", fontSize = 25.sp) }
             }
