@@ -174,7 +174,7 @@ jobs:
                   return try { saveShieldConverted(converted, subid, append) to 0 }
                   catch (_: ProfileStorageException) { 0 to 0 }
               }''')
-          anchor = '    fun parseConfigViaSub(server: String?, subid: String, append: Boolean): Int {'
+          anchor = '    private fun parseConfigViaSub(server: String?, subid: String, append: Boolean): Int {'
           s = replace_once(s, anchor, '''    private fun saveShieldConverted(converted: ShieldImport.Converted, subid: String, append: Boolean): Int {
               // Do not partially replace an existing subscription if its nodes cannot
               // all be translated. Manual append may import the compatible subset.
