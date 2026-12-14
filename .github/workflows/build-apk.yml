@@ -70,6 +70,8 @@ jobs:
           cp custom/ShieldSubscriptionPolicyTest.kt upstream/V2rayNG/app/src/test/java/com/v2ray/ang/handler/
           cp custom/ShieldQrDecoder.kt upstream/V2rayNG/app/src/main/java/com/v2ray/ang/ui/mobile/main/
           cp custom/ShieldQrTest.kt upstream/V2rayNG/app/src/test/java/com/v2ray/ang/ui/mobile/main/
+          cp custom/ShieldEngine.kt upstream/V2rayNG/app/src/main/java/com/v2ray/ang/ui/mobile/main/
+          cp custom/ShieldEngineTest.kt upstream/V2rayNG/app/src/test/java/com/v2ray/ang/ui/mobile/main/
           python3 - <<'PY'
           from pathlib import Path
           import re
@@ -450,8 +452,8 @@ jobs:
           manifest.write_text(s.replace('android:icon="@mipmap/ic_launcher"', 'android:icon="@drawable/shield_legacy"'))
           gradle = root / 'build.gradle.kts'
           s = gradle.read_text()
-          s = re.sub(r'versionCode = 766\b', 'versionCode = 776', s)
-          s = s.replace('versionName = "2.4.6"', 'versionName = "5.6.0"')
+          s = re.sub(r'versionCode = 766\b', 'versionCode = 780', s)
+          s = s.replace('versionName = "2.4.6"', 'versionName = "6.0.0-beta.1"')
           s = replace_once(s, 'dependencies {', 'dependencies {\n    implementation("org.yaml:snakeyaml:2.7")\n    implementation("com.journeyapps:zxing-android-embedded:4.3.0")')
           gradle.write_text(s)
           PY
@@ -460,7 +462,7 @@ jobs:
         run: |
           echo "sdk.dir=$ANDROID_HOME" > local.properties
           chmod +x gradlew
-          ./gradlew :app:testFdroidDebugUnitTest --tests "*ShieldPolicyTest" --tests "*ShieldImportTest" --tests "*ShieldSubscriptionPolicyTest" --tests "*ShieldQrTest" -PNDK_VERSION="$NDK_VERSION" --no-daemon
+          ./gradlew :app:testFdroidDebugUnitTest --tests "*ShieldPolicyTest" --tests "*ShieldImportTest" --tests "*ShieldSubscriptionPolicyTest" --tests "*ShieldQrTest" --tests "*ShieldEngineTest" -PNDK_VERSION="$NDK_VERSION" --no-daemon
           ./gradlew :app:assembleFdroidDebug -PNDK_VERSION="$NDK_VERSION" --no-daemon
       - name: Collect APK
         run: |
@@ -475,19 +477,33 @@ jobs:
           "$tools/apksigner" verify --verbose output/PixelShieldVPN.apk
           "$tools/aapt" dump badging output/PixelShieldVPN.apk | sed -n '1p'
           "$tools/aapt" dump badging output/PixelShieldVPN.apk | grep -q "name='app.pixelshield.vpn.fdroid'"
-          "$tools/aapt" dump badging output/PixelShieldVPN.apk | grep -q "versionName='5.6.0'"
+          "$tools/aapt" dump badging output/PixelShieldVPN.apk | grep -q "versionName='6.0.0-beta.1'"
           "$tools/aapt" dump xmltree output/PixelShieldVPN.apk AndroidManifest.xml > /tmp/shield-manifest.txt
           grep -q 'com.journeyapps.barcodescanner.CaptureActivity' /tmp/shield-manifest.txt
           grep -q 'android.permission.CAMERA' /tmp/shield-manifest.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: PixelShieldVPN-v5.6
+          name: PixelShieldVPN-v6.0-beta
           path: output/
+          if-no-files-found: error
+      - name: Collect and verify ARM64 edition
+        run: |
+          mkdir -p output-arm64
+          apk=$(find upstream/V2rayNG/app/build/outputs/apk -type f -name '*arm64-v8a*.apk' | head -n 1)
+          test -n "$apk"
+          cp "$apk" output-arm64/PixelShieldVPN-arm64.apk
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose output-arm64/PixelShieldVPN-arm64.apk
+          "$ANDROID_HOME/build-tools/37.0.0/aapt" dump badging output-arm64/PixelShieldVPN-arm64.apk | grep -q "native-code: 'arm64-v8a'"
+          sha256sum output-arm64/PixelShieldVPN-arm64.apk > output-arm64/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PixelShieldVPN-v6.0-beta-arm64
+          path: output-arm64/
           if-no-files-found: error
       - name: Archive modified upstream source
         run: |
           tar --exclude=.git --exclude=build --exclude=.gradle -czf PixelShield-source.tar.gz upstream
       - uses: actions/upload-artifact@v4
         with:
-          name: PixelShield-source-v5.6
+          name: PixelShield-source-v6.0-beta
           path: PixelShield-source.tar.gz
