@@ -422,7 +422,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
         lastProbe?.takeIf { lastProbeAt > 0L && SystemClock.elapsedRealtime() - lastProbeAt <= 360_000L })
     if (doctorOpen) {
         val report = listOf(
-            "Pixel Shield 6.0.4 beta",
+            "Pixel Shield 6.0.5 beta",
             "Android API: " + Build.VERSION.SDK_INT,
             "Ядро: Xray",
             "Состояние: " + health.label,
@@ -523,13 +523,79 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                 TextButton(onClick = { settings = false }) { Text("‹  Главная") }
                 Text("Настройки Shield", fontSize = 30.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(18.dp))
+                Text("Диагностика", fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(10.dp))
+                Card(colors = CardDefaults.cardColors(containerColor = colors.surfaceContainer), shape = RoundedCornerShape(28.dp),
+                    modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(18.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Пульс соединения", fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+                                Text("Android · Shield Balance", fontSize = 12.sp, color = colors.onSurfaceVariant)
+                            }
+                            TextButton(onClick = { pulseOpen = !pulseOpen }) { Text(if (pulseOpen) "Свернуть" else "Что это?") }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            repeat(12) { index ->
+                                val sample = pulse.getOrNull(index - (12 - pulse.size))
+                                val color = when {
+                                    sample == null -> colors.outlineVariant
+                                    sample.vpn && sample.validated -> if (colors.background.luminance() < .4f) Color(0xFF82E6A6) else Color(0xFF20763F)
+                                    sample.internet -> Color(0xFFE5AD56)
+                                    else -> colors.error
+                                }
+                                Box(Modifier.weight(1f).height(18.dp).background(color, RoundedCornerShape(5.dp)))
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        Text(if (running) "Маршрут приложения: ${route?.transport ?: "Проверка…"}" else "Активируется при запуске VPN",
+                            fontSize = 14.sp, color = colors.onSurface)
+                        if (running) Text(if (route?.validated == true) "Android подтверждает доступ к интернету" else "Доступ к интернету не подтверждён",
+                            fontSize = 12.sp, color = colors.onSurfaceVariant)
+                        if (pulseOpen) {
+                            Spacer(Modifier.height(8.dp))
+                            Text("На открытом экране используются события Android и резервные проверки раз в 5–30 секунд. В режиме экономии проверки реже. Зелёный: Android видит VPN и доступ к интернету; янтарный: есть сетевой маршрут, но оба признака не подтверждены; красный: нет признака интернета. Серый: ещё нет измерения. Данные не отправляются нашим кодом на сервер и не доказывают отсутствие утечек. При исключении самого VPN-клиента его маршрут может отличаться от других приложений.",
+                                fontSize = 13.sp, color = colors.onSurfaceVariant)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+
+                ShieldCard("Проверка соединения", if (running) model.formatStatus(state.status) else "Доступно после запуска", "Тест",
+                    enabled = running && !state.isTesting && !probeNow) { onAction(MainAction.TestCurrentServer) }
+                Spacer(Modifier.height(10.dp))
                 ShieldCard("Connection Doctor", health.label, "Отчёт") { doctorOpen = true }
+                Spacer(Modifier.height(10.dp))
+                ShieldCard("Seamless Network", "$networkMessage · смен сети: $handoffs", "Подробнее") { doctorOpen = true }
+                Spacer(Modifier.height(10.dp))
+                ShieldCard("Network DNA / Recovery", if (probeNow) "Проверка Xray…" else if (autoRecovery) recoveryMessage else "Локальная история тестов отключена", "Отчёт") { doctorOpen = true }
+                Spacer(Modifier.height(10.dp))
+                if (running) {
+                    ShieldCard("Восстановление", "Перезапуск выбранного профиля может временно прервать связь", "Перезапуск") { confirmRecovery = true }
+                    Spacer(Modifier.height(10.dp))
+                }
+                val radar = route
+                ShieldCard("Privacy Radar", if (radar == null) "Нет измерения" else
+                    "Маршрут: ${radar.transport} · VPN: ${if (radar.vpn) "виден" else "не виден"} · DNS: ${radar.dnsCount} · IPv6: ${if (radar.ipv6Default) "есть" else "нет"}",
+                    "Android") { context.startActivity(Intent(Settings.ACTION_VPN_SETTINGS)) }
+                Text("Сведения о маршруте приложения, а не тест на утечки.", fontSize = 12.sp, color = colors.onSurfaceVariant)
+                Spacer(Modifier.height(18.dp))
+                Text("Приложение", fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(8.dp))
+                ShieldCard("Импорт подписки", "Ссылка, QR-код, буфер обмена или файл", "Добавить") { importOpen = true }
+                Spacer(Modifier.height(10.dp))
+                ShieldCard("Сканер QR", "Камера или импорт из галереи", "Сканировать") { onAction(MainAction.ImportQRcode) }
+                Spacer(Modifier.height(10.dp))
+                ShieldCard("Все серверы", "Проверки, фильтры и расширенные инструменты", "Открыть") {
+                    settings = false; groupDetails = false; servers = true
+                }
                 Spacer(Modifier.height(10.dp))
                 ShieldCard("Резервная копия", "Сохраните конфигурации в безопасном месте перед обновлением APK. Файл может содержать секреты.", "Открыть") { onNavigate(MainDestination.BackupRestore) }
                 Spacer(Modifier.height(10.dp))
                 ShieldCard("Стиль и цвета", "8 палитр · светлая, тёмная и системная тема", "Выбрать") { appearance = true }
                 Spacer(Modifier.height(10.dp))
-                Text("Shield Balance", fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
+                Text("Shield Intelligence / Balance", fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
                 Text("Режим диагностики. Скорость ядра и шифрование не меняются.", fontSize = 13.sp, color = colors.onSurfaceVariant)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     ShieldMode.entries.forEach { option ->
@@ -548,7 +614,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                     autoRecovery = it; prefs.edit().putBoolean("recovery", it).apply()
                 }
                 Spacer(Modifier.height(10.dp))
-                ShieldCard("Privacy Radar", "Проверить постоянный VPN и блокировку без VPN", "Android") { context.startActivity(Intent(Settings.ACTION_VPN_SETTINGS)) }
+                ShieldCard("Постоянный VPN", "Проверить постоянный VPN и блокировку без VPN", "Android") { context.startActivity(Intent(Settings.ACTION_VPN_SETTINGS)) }
                 Spacer(Modifier.height(10.dp))
                 ShieldCard("Раздельное туннелирование", "Выбор приложений", "Открыть") { onNavigate(MainDestination.PerAppProxy) }
                 Spacer(Modifier.height(10.dp))
@@ -737,170 +803,117 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
 
     Scaffold(containerColor = colors.background,
         bottomBar = {
-            Surface(color = colors.surfaceContainer, shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)) {
-                Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 8.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly) {
-                    Button(onClick = {}, colors = ButtonDefaults.buttonColors(containerColor = colors.primaryContainer, contentColor = colors.onPrimaryContainer)) { Text("Главная") }
-                    TextButton(onClick = { groupDetails = false; servers = true }) { Text("Серверы") }
-                    TextButton(onClick = { settings = true }) { Text("Настройки") }
+            Surface(color = colors.background) {
+                Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(vertical = 2.dp),
+                    contentAlignment = Alignment.Center) {
+                    TextButton(onClick = { settings = true }) {
+                        Text("⚙  Настройки", fontSize = 13.sp, color = colors.onSurfaceVariant)
+                    }
                 }
             }
         }
     ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Surface(color = colors.surfaceContainerHigh, shape = RoundedCornerShape(18.dp), modifier = Modifier.size(48.dp)) {
-                    Box(contentAlignment = Alignment.Center) {
-                        androidx.compose.foundation.Image(painter = androidx.compose.ui.res.painterResource(com.v2ray.ang.R.drawable.shield_logo), contentDescription = null,
-                            modifier = Modifier.size(40.dp))
+        LazyColumn(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            contentPadding = PaddingValues(top = 12.dp, bottom = 16.dp)) {
+            item {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Surface(color = colors.surfaceContainerHigh, shape = RoundedCornerShape(18.dp), modifier = Modifier.size(48.dp)) {
+                            Box(contentAlignment = Alignment.Center) {
+                                androidx.compose.foundation.Image(painter = androidx.compose.ui.res.painterResource(com.v2ray.ang.R.drawable.shield_logo), contentDescription = null,
+                                    modifier = Modifier.size(40.dp))
+                            }
+                        }
+                        Column(Modifier.padding(start = 12.dp).weight(1f)) {
+                            Text("Pixel Shield", fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                            Text("Личный VPN  ·  6.0.5 beta", color = colors.onSurfaceVariant, fontSize = 13.sp)
+                        }
                     }
+
+                    Spacer(Modifier.height(10.dp))
+                    Text(if (transitionPending) "Переключение…" else if (running) "VPN запущен" else "VPN отключён", fontSize = 28.sp, fontWeight = FontWeight.SemiBold,
+                        color = if (running) accent else colors.onBackground)
+                    Text(if (running) health.label else "Подключитесь к своему серверу", color = colors.onSurfaceVariant, textAlign = TextAlign.Center)
+                    Spacer(Modifier.height(18.dp))
+                    val track = colors.outlineVariant
+                    val progress = if (running) ((elapsed ?: 0L) % 60L).toFloat() / 60f else 0f
+                    Box(Modifier.size(204.dp).background(Brush.radialGradient(listOf(
+                        if (running) accent.copy(alpha = .22f) else colors.surfaceContainer, colors.background)), CircleShape),
+                        contentAlignment = Alignment.Center) {
+                        Canvas(Modifier.matchParentSize().padding(5.dp)) {
+                            val stroke = 8.dp.toPx()
+                            val inset = stroke / 2
+                            val arcSize = Size(size.width - stroke, size.height - stroke)
+                            for (i in 0 until 60) {
+                                drawArc(color = if (running && i < (progress * 60).toInt()) accent else track,
+                                    startAngle = -90f + i * 6f, sweepAngle = 3.2f, useCenter = false,
+                                    topLeft = Offset(inset, inset), size = arcSize, style = Stroke(stroke, cap = StrokeCap.Round))
+                            }
+                        }
+                        Button(onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            val now = SystemClock.elapsedRealtime()
+                            if (now - lastToggle >= 1500L) {
+                                lastToggle = now
+                                if (running || hasProfile) {
+                                    transitionPending = true
+                                    transitionUntil = now + 8000L
+                                    onAction(MainAction.ToggleService)
+                                } else importOpen = true
+                            }
+                        }, enabled = !transitionPending, modifier = Modifier.size(158.dp), shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(containerColor = if (running) colors.tertiaryContainer else colors.surfaceContainerHigh,
+                                contentColor = if (running) colors.onTertiaryContainer else colors.onSurface)) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("⏻", fontSize = 43.sp, lineHeight = 46.sp)
+                                Text(if (running) elapsed?.let(::clock) ?: "—:—:—" else "00:00:00", fontSize = 23.sp, fontWeight = FontWeight.SemiBold)
+                                Text(if (running) "Отключить" else "Включить", fontSize = 13.sp)
+                            }
+                        }
+                    }
+
+                    if (chosen != null) {
+                        Text(chosen.profile.remarks.ifBlank { "Профиль выбран" } +
+                            (scanResults[chosen.guid]?.takeIf { it >= 0 }?.let { " · $it мс" } ?: ""),
+                            color = colors.onSurfaceVariant, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Spacer(Modifier.height(12.dp))
                 }
-                Column(Modifier.padding(start = 12.dp).weight(1f)) {
-                    Text("Pixel Shield", fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                    Text("Личный VPN  ·  6.0.4 beta", color = colors.onSurfaceVariant, fontSize = 13.sp)
-                }
-                TextButton(onClick = { appearance = true }) { Text("◐", fontSize = 25.sp) }
             }
-            Spacer(Modifier.height(24.dp))
-            Text(if (transitionPending) "Переключение…" else if (running) "VPN запущен" else "VPN отключён", fontSize = 28.sp, fontWeight = FontWeight.SemiBold,
-                color = if (running) accent else colors.onBackground)
-            Text(if (running) health.label else "Подключитесь к своему серверу", color = colors.onSurfaceVariant, textAlign = TextAlign.Center)
-            Spacer(Modifier.height(18.dp))
-            val track = colors.outlineVariant
-            val progress = if (running) ((elapsed ?: 0L) % 60L).toFloat() / 60f else 0f
-            Box(Modifier.size(228.dp).background(Brush.radialGradient(listOf(
-                if (running) accent.copy(alpha = .22f) else colors.surfaceContainer, colors.background)), CircleShape),
-                contentAlignment = Alignment.Center) {
-                Canvas(Modifier.matchParentSize().padding(5.dp)) {
-                    val stroke = 8.dp.toPx()
-                    val inset = stroke / 2
-                    val arcSize = Size(size.width - stroke, size.height - stroke)
-                    for (i in 0 until 60) {
-                        drawArc(color = if (running && i < (progress * 60).toInt()) accent else track,
-                            startAngle = -90f + i * 6f, sweepAngle = 3.2f, useCenter = false,
-                            topLeft = Offset(inset, inset), size = arcSize, style = Stroke(stroke, cap = StrokeCap.Round))
+            item {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Мои подписки", fontWeight = FontWeight.SemiBold, fontSize = 20.sp,
+                        modifier = Modifier.weight(1f))
+                    TextButton(onClick = { importOpen = true }) { Text("+ Добавить") }
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { groupDetails = false; servers = true }, modifier = Modifier.weight(1f)) {
+                        Text("Все подписки", fontSize = 13.sp)
+                    }
+                    TextButton(onClick = { if (batchBusy) model.cancelShieldScan() else beginGlobalScan() },
+                        enabled = batchBusy || (!scanBusy && allProfiles.isNotEmpty()), modifier = Modifier.weight(1f)) {
+                        Text(if (batchBusy) "Стоп" else "Пинг всех", fontSize = 13.sp)
                     }
                 }
-                Button(onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    val now = SystemClock.elapsedRealtime()
-                    if (now - lastToggle >= 1500L) {
-                        lastToggle = now
-                        if (running || hasProfile) {
-                            transitionPending = true
-                            transitionUntil = now + 8000L
-                            onAction(MainAction.ToggleService)
-                        } else importOpen = true
-                    }
-                }, enabled = !transitionPending, modifier = Modifier.size(174.dp), shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(containerColor = if (running) colors.tertiaryContainer else colors.surfaceContainerHigh,
-                        contentColor = if (running) colors.onTertiaryContainer else colors.onSurface)) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("⏻", fontSize = 43.sp, lineHeight = 46.sp)
-                        Text(if (running) elapsed?.let(::clock) ?: "—:—:—" else "00:00:00", fontSize = 23.sp, fontWeight = FontWeight.SemiBold)
-                        Text(if (running) "Отключить" else "Включить", fontSize = 13.sp)
-                    }
+                if (batchBusy) {
+                    if (scanPreparing || scanTotal == 0) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    else LinearProgressIndicator(progress = { (batchResults.size.toFloat() / scanTotal).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth())
+                    Text(if (scanPreparing) "Подготовка…" else "${batchResults.size} / $scanTotal",
+                        color = colors.onSurfaceVariant, fontSize = 12.sp)
                 }
             }
-            Spacer(Modifier.height(14.dp))
-            ShieldCard("Текущий профиль", chosen?.let { it.profile.remarks.ifBlank { "Сервер" } +
-                " · " + ShieldServerOrder.label(scanResults[it.guid]) } ?: "Выберите сервер", "Серверы") { groupDetails = false; servers = true }
-            Spacer(Modifier.height(8.dp))
-            ShieldScanPanel(batchBusy, scanPreparing, scanTotal, batchResults,
-                canScan = !scanBusy && allProfiles.isNotEmpty(), onScan = { beginGlobalScan() },
-                onCancel = { model.cancelShieldScan() }, scopeName = scanGroup?.let { groupNames[it] ?: "Подписка" })
-            if (bestGlobal != null) {
-                Spacer(Modifier.height(8.dp))
-                ShieldCard("Лучший из всех подписок", bestGlobal.profile.remarks.ifBlank { "Сервер" } +
-                    " · " + ShieldServerOrder.label(scanResults[bestGlobal.guid]), "Выбрать",
-                    enabled = !scanBusy && bestGlobal.guid != state.selectedGuid) { onAction(MainAction.SelectServer(bestGlobal.guid)) }
-            }
-            Spacer(Modifier.height(14.dp))
-            Text("Мои подписки", modifier = Modifier.fillMaxWidth(), fontWeight = FontWeight.SemiBold, fontSize = 20.sp)
-            Spacer(Modifier.height(6.dp))
-            state.groups.filter { it.id.isNotEmpty() }.forEach { group ->
+            items(state.groups.filter { it.id.isNotEmpty() }, key = { "home:" + it.id }) { group ->
                 val members = groupedProfiles[group.id].orEmpty()
                 ShieldSubscriptionRow(group.id, groupNames[group.id].orEmpty().ifBlank { "Подписка" },
-                    members.map { scanResults[it.guid] }, scanBusy, batchBusy && scanGroup == group.id,
+                    members.map { scanResults[it.guid] }, scanBusy, batchBusy && (scanGroup == group.id || scanGroup == ""),
                     selected = chosen?.let { (it.profile.subscriptionId.ifEmpty { com.v2ray.ang.AppConfig.DEFAULT_SUBSCRIPTION_ID }) == group.id } == true,
                     onOpen = { openGroup(group.id) }, onScan = { scanGroupNow(group.id) })
-                Spacer(Modifier.height(6.dp))
             }
-            TextButton(onClick = { groupDetails = false; servers = true }) {
-                Text("Все результаты и подписки")
-            }
-            Spacer(Modifier.height(18.dp))
-            Card(colors = CardDefaults.cardColors(containerColor = colors.surfaceContainer), shape = RoundedCornerShape(28.dp),
-                modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(18.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Пульс соединения", fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
-                            Text("Android · Shield Balance", fontSize = 12.sp, color = colors.onSurfaceVariant)
-                        }
-                        TextButton(onClick = { pulseOpen = !pulseOpen }) { Text(if (pulseOpen) "Свернуть" else "Что это?") }
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        repeat(12) { index ->
-                            val sample = pulse.getOrNull(index - (12 - pulse.size))
-                            val color = when {
-                                sample == null -> colors.outlineVariant
-                                sample.vpn && sample.validated -> if (colors.background.luminance() < .4f) Color(0xFF82E6A6) else Color(0xFF20763F)
-                                sample.internet -> Color(0xFFE5AD56)
-                                else -> colors.error
-                            }
-                            Box(Modifier.weight(1f).height(18.dp).background(color, RoundedCornerShape(5.dp)))
-                        }
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    Text(if (running) "Маршрут приложения: ${route?.transport ?: "Проверка…"}" else "Активируется при запуске VPN",
-                        fontSize = 14.sp, color = colors.onSurface)
-                    if (running) Text(if (route?.validated == true) "Android подтверждает доступ к интернету" else "Доступ к интернету не подтверждён",
-                        fontSize = 12.sp, color = colors.onSurfaceVariant)
-                    if (pulseOpen) {
-                        Spacer(Modifier.height(8.dp))
-                        Text("На открытом экране используются события Android и резервные проверки раз в 5–30 секунд. В режиме экономии проверки реже. Зелёный: Android видит VPN и доступ к интернету; янтарный: есть сетевой маршрут, но оба признака не подтверждены; красный: нет признака интернета. Серый: ещё нет измерения. Данные не отправляются нашим кодом на сервер и не доказывают отсутствие утечек. При исключении самого VPN-клиента его маршрут может отличаться от других приложений.",
-                            fontSize = 13.sp, color = colors.onSurfaceVariant)
-                    }
-                }
-            }
-            Spacer(Modifier.height(12.dp))
-            ShieldCard("Подписка", "Ссылка, QR-код, буфер обмена или файл", "Добавить") { importOpen = true }
-            Spacer(Modifier.height(8.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilledTonalButton(onClick = { servers = true; onAction(MainAction.ImportQRcode) }, modifier = Modifier.weight(1f)) { Text("Сканировать QR") }
-                OutlinedButton(onClick = { onNavigate(MainDestination.Subscriptions) }, modifier = Modifier.weight(1f)) { Text("Подписки") }
-            }
-            Spacer(Modifier.height(8.dp))
-            ShieldCard("Проверка соединения", if (running) model.formatStatus(state.status) else "Доступно после запуска", "Тест", enabled = running && !state.isTesting && !probeNow) { onAction(MainAction.TestCurrentServer) }
-            Spacer(Modifier.height(16.dp))
-            ShieldCard("Connection Doctor", health.label, "Отчёт") { doctorOpen = true }
-            Spacer(Modifier.height(8.dp))
-            ShieldCard("Shield Intelligence", "${mode.label} · " + if (power.isPowerSaveMode) "Экономия Android" else "Адаптивная диагностика", "Настроить") { settings = true }
-            Spacer(Modifier.height(8.dp))
-            ShieldCard("Seamless Network", "$networkMessage · смен сети: $handoffs", "Подробнее") { settings = true }
-            Spacer(Modifier.height(8.dp))
-            ShieldCard("Network DNA / Recovery", if (probeNow) "Проверка Xray…" else if (autoRecovery) recoveryMessage else "Включи локальную историю тестов в настройках", "Настроить") { settings = true }
-            Spacer(Modifier.height(8.dp))
-            if (running) {
-                ShieldCard("Восстановление", "Перезапуск выбранного профиля может временно прервать связь", "Перезапуск") { confirmRecovery = true }
-                Spacer(Modifier.height(8.dp))
-            }
-            val radar = route
-            ShieldCard("Privacy Radar", if (radar == null) "Нет измерения" else
-                "Маршрут: ${radar.transport} · VPN: ${if (radar.vpn) "виден" else "не виден"} · DNS: ${radar.dnsCount} · IPv6-маршрут: ${if (radar.ipv6Default) "есть" else "нет"}",
-                "Android") { context.startActivity(Intent(Settings.ACTION_VPN_SETTINGS)) }
-            Text("Сведения о маршруте приложения, а не тест на утечки.", fontSize = 12.sp, color = colors.onSurfaceVariant)
-            Spacer(Modifier.height(12.dp))
-            Text("Защита", Modifier.fillMaxWidth().padding(start = 4.dp), fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(8.dp))
-            ShieldCard("Постоянный VPN", "Системная блокировка соединений без VPN", "Android") { context.startActivity(Intent(Settings.ACTION_VPN_SETTINGS)) }
-            Spacer(Modifier.height(8.dp))
-            ShieldCard("Исключения", "Настройте туннелирование приложений", "Открыть") { onNavigate(MainDestination.PerAppProxy) }
-            Spacer(Modifier.height(18.dp))
-            Text("Независимый клиент • v2rayNG / Xray", color = colors.onSurfaceVariant, fontSize = 12.sp, textAlign = TextAlign.Center)
         }
     }
 
