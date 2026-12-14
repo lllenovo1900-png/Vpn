@@ -184,8 +184,8 @@ jobs:
                                       return@withContext
                                   }
                                   val update = AngConfigManager.updateConfigViaSub(subscription)
-                                  setSelectedSubscriptionId(subscription.guid)
-                                  setupGroupTab(forceRefresh = true)
+                                  setupGroupTab(forceRefresh = true).join()
+                                  subscriptionIdChanged(subscription.guid)
                                   when {
                                       update.configCount > 0 -> toast("Подписка обновлена: ${update.configCount} серверов")
                                       update.skipCount > 0 -> toast("Подписка сохранена, но отключена в настройках")
