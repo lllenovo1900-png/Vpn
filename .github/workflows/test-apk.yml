@@ -61,7 +61,7 @@ jobs:
               while time.monotonic() < end:
                   try:
                       for n in nodes():
-                          if n.get("text") == label or n.get("content-desc") == label:
+                          if any(" ".join((n.get(key) or "").split()) == " ".join(label.split()) for key in ("text", "content-desc")):
                               b = list(map(int, re.findall(r"\d+", n.get("bounds", ""))))
                               if len(b) == 4 and b[2] > b[0] and b[3] > b[1]:
                                   return ((b[0]+b[2])//2, (b[1]+b[3])//2)
@@ -100,6 +100,8 @@ jobs:
               tap("Серверы")
               find("+ Добавить")
               passed("Navigate to servers")
+              find("Проверить все подписки")
+              passed("All-subscription scan controls visible")
               tap("QR-код")
               activity("com.journeyapps.barcodescanner.CaptureActivity")
               time.sleep(3)
@@ -112,13 +114,14 @@ jobs:
               screenshot("03-import")
               passed("Return from camera and open import dialog")
               tap("Отмена")
-              adb("shell", "input", "keyevent", "4")
+              find("+ Добавить")
+              tap("‹ Главная")
               find("Настройки")
               tap("Настройки")
               find("Настройки Shield")
               screenshot("04-settings")
               passed("Navigate to settings")
-              adb("shell", "input", "keyevent", "4")
+              tap("‹ Главная")
               find("Серверы")
               passed("Return home")
           finally:
