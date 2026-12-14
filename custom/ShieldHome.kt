@@ -422,7 +422,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
         lastProbe?.takeIf { lastProbeAt > 0L && SystemClock.elapsedRealtime() - lastProbeAt <= 360_000L })
     if (doctorOpen) {
         val report = listOf(
-            "Pixel Shield 6.0.6 beta",
+            "Pixel Shield 6.0.7 beta",
             "Android API: " + Build.VERSION.SDK_INT,
             "Ядро: Xray",
             "Состояние: " + health.label,
@@ -683,7 +683,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                 items(state.groups, key = { "group:" + it.id }) { group ->
                     val members = if (group.id.isEmpty()) allProfiles else groupedProfiles[group.id].orEmpty()
                     ShieldSubscriptionRow(group.id, groupNames[group.id].orEmpty().ifBlank { "Подписка" },
-                        members.map { scanResults[it.guid] }, scanBusy, batchBusy && scanGroup == group.id,
+                        members.map { scanResults[it.guid] }, members.map { it.profile.remarks }, scanBusy, batchBusy && (scanGroup == group.id || scanGroup == ""),
                         selected = chosen?.let { group.id.isNotEmpty() && (it.profile.subscriptionId.ifEmpty { com.v2ray.ang.AppConfig.DEFAULT_SUBSCRIPTION_ID }) == group.id } == true,
                         onOpen = { openGroup(group.id) }, onScan = { scanGroupNow(group.id) })
                 }
@@ -771,7 +771,8 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                                 Text(item.profile.remarks.ifBlank { "Сервер" }, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
                                 Text(listOf(group, item.profile.configType.name).filter { it.isNotBlank() }.joinToString(" · "),
                                     color = colors.onSurfaceVariant, fontSize = 12.sp)
-                                Text(ShieldServerOrder.label(delay), color = statusColor, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                                Text(ShieldServerOrder.label(delay) + if (item.guid == bestVisible?.guid) " · Лучший пинг" else "",
+                                    color = statusColor, fontWeight = FontWeight.Medium, fontSize = 13.sp)
                             }
                             TextButton(onClick = { onAction(MainAction.SelectServer(item.guid)) },
                                 enabled = !scanBusy && item.guid != state.selectedGuid) {
@@ -828,7 +829,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                         }
                         Column(Modifier.padding(start = 12.dp).weight(1f)) {
                             Text("Pixel Shield", fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                            Text("Личный VPN  ·  6.0.6 beta", color = colors.onSurfaceVariant, fontSize = 13.sp)
+                            Text("Личный VPN  ·  6.0.7 beta", color = colors.onSurfaceVariant, fontSize = 13.sp)
                         }
                     }
 
@@ -921,7 +922,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
             items(state.groups.filter { it.id.isNotEmpty() }, key = { "home:" + it.id }) { group ->
                 val members = groupedProfiles[group.id].orEmpty()
                 ShieldSubscriptionRow(group.id, groupNames[group.id].orEmpty().ifBlank { "Подписка" },
-                    members.map { scanResults[it.guid] }, scanBusy, batchBusy && (scanGroup == group.id || scanGroup == ""),
+                    members.map { scanResults[it.guid] }, members.map { it.profile.remarks }, scanBusy, batchBusy && (scanGroup == group.id || scanGroup == ""),
                     selected = chosen?.let { (it.profile.subscriptionId.ifEmpty { com.v2ray.ang.AppConfig.DEFAULT_SUBSCRIPTION_ID }) == group.id } == true,
                     onOpen = { openGroup(group.id) }, onScan = { scanGroupNow(group.id) })
             }
@@ -983,10 +984,12 @@ private fun ShieldRowIcon(key: String, kind: String, modifier: Modifier = Modifi
 }
 
 @Composable
-private fun ShieldSubscriptionRow(id: String, name: String, results: List<Long?>, busy: Boolean,
+private fun ShieldSubscriptionRow(id: String, name: String, results: List<Long?>, profileNames: List<String>, busy: Boolean,
                                   testingThis: Boolean, selected: Boolean, onOpen: () -> Unit, onScan: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val best = results.filterNotNull().filter { it >= 0 }.minOrNull()
+    val bestIndex = remember(results) { ShieldServerOrder.bestIndex(results) }
+    val best = bestIndex?.let { results[it] }
+    val bestName = bestIndex?.let { profileNames.getOrNull(it) }?.ifBlank { "Сервер" }
     val ok = results.count { it != null && it >= 0 }
     val failed = results.count { it != null && it < 0 }
     val unknown = results.size - ok - failed
@@ -1001,8 +1004,23 @@ private fun ShieldSubscriptionRow(id: String, name: String, results: List<Long?>
                     Text(name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Text("${results.size} проф. · $ok успешн. · $failed ошибок" + if (unknown > 0) " · $unknown без теста" else "",
                         color = colors.onSurfaceVariant, fontSize = 11.sp, maxLines = 2)
-                    Text(if (testingThis) "Проверяется…" else if (best != null) "Лучший: $best мс" else if (failed > 0 && unknown == 0) "Нет успешных тестов" else "Без результатов",
-                        fontSize = 12.sp, color = if (best != null) colors.onPrimaryContainer.takeIf { selected } ?: colors.tertiary else if (failed > 0 && unknown == 0) colors.error else colors.onSurfaceVariant)
+                    if (best != null) {
+                        val dark = colors.background.luminance() < .4f
+                        Surface(color = if (dark) Color(0xFF254D37) else Color(0xFFD8F3DE),
+                            shape = RoundedCornerShape(12.dp)) {
+                            Text("↓ $best мс", fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                                color = if (dark) Color(0xFFBDECC8) else Color(0xFF205B36),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp))
+                        }
+                        Text((if (unknown > 0 || testingThis) "Лучший из проверенных" else "Лучший пинг") +
+                            (bestName?.let { " · $it" } ?: ""),
+                            fontSize = 11.sp, color = colors.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    } else {
+                        Text(if (testingThis) "Проверяется…" else if (failed > 0 && unknown == 0) "Нет успешных тестов" else "Без результатов",
+                            fontSize = 12.sp, color = if (failed > 0 && unknown == 0) colors.error else colors.onSurfaceVariant)
+                    }
+                    if (testingThis && best != null) Text("Проверено ${ok + failed} из ${results.size}…",
+                        fontSize = 11.sp, color = colors.onSurfaceVariant)
                 }
                 Text("›", fontSize = 23.sp, color = colors.onSurfaceVariant, modifier = Modifier.padding(horizontal = 4.dp))
             }
