@@ -285,6 +285,37 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
             }) { Text("Перезапуск") } },
             dismissButton = { TextButton(onClick = { confirmRecovery = false }) { Text("Отмена") } })
     }
+    if (importOpen) {
+        val closeImport = { importOpen = false; link = ""; reveal = false }
+        AlertDialog(onDismissRequest = closeImport, title = { Text("Добавить подключение") },
+            text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text("Вставьте ссылку, список конфигураций или используйте другой способ импорта.")
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(value = link, onValueChange = { link = it }, modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Личная ссылка / конфигурация") }, minLines = 1, maxLines = 4,
+                    visualTransformation = if (reveal) VisualTransformation.None else PasswordVisualTransformation())
+                TextButton(onClick = { reveal = !reveal }) { Text(if (reveal) "Скрыть" else "Показать") }
+                FilledTonalButton(onClick = {
+                    closeImport(); settings = false; servers = true; onAction(MainAction.ImportQRcode)
+                }, modifier = Modifier.fillMaxWidth()) { Text("Сканировать QR-код") }
+                OutlinedButton(onClick = {
+                    closeImport(); settings = false; servers = true; onAction(MainAction.ImportClipboard)
+                }, modifier = Modifier.fillMaxWidth()) { Text("Импорт из буфера обмена") }
+                OutlinedButton(onClick = {
+                    closeImport(); settings = false; servers = true; onAction(MainAction.ImportConfigLocal)
+                }, modifier = Modifier.fillMaxWidth()) { Text("Импорт из файла") }
+                TextButton(onClick = { closeImport(); onNavigate(MainDestination.Subscriptions) }) {
+                    Text("Настройки подписок / User-Agent")
+                }
+                Text("Поддерживаются форматы ядра Xray. Не публикуйте личные ссылки.", fontSize = 12.sp, color = colors.onSurfaceVariant)
+            } },
+            confirmButton = { TextButton(enabled = link.isNotBlank(), onClick = {
+                val value = link.trim().trimStart('\uFEFF').trim()
+                closeImport(); settings = false; servers = true
+                onAction(MainAction.ImportBatchConfig(value))
+            }) { Text("Импорт") } },
+            dismissButton = { TextButton(onClick = closeImport) { Text("Отмена") } })
+    }
     if (appearance) {
         ShieldAppearance { appearance = false }
         return
@@ -350,13 +381,17 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
             Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
                 TextButton(onClick = { servers = false }) { Text("‹  Главная") }
                 Text("Серверы", fontSize = 30.sp, fontWeight = FontWeight.Bold)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalButton(onClick = { importOpen = true }, modifier = Modifier.weight(1f)) { Text("+ Добавить") }
+                    OutlinedButton(onClick = { onAction(MainAction.ImportQRcode) }, modifier = Modifier.weight(1f)) { Text("QR-код") }
+                }
                 Spacer(Modifier.height(8.dp))
                 Text("Network Brain · $category", color = colors.onSurfaceVariant)
                 if (best != null) {
                     ShieldCard("Рекомендация", best.profile.remarks.ifBlank { "Сервер" }, "Выбрать") { onAction(MainAction.SelectServer(best.guid)) }
                 } else Text("Рекомендация появится после локальных наблюдений.", fontSize = 13.sp, color = colors.onSurfaceVariant)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    TextButton(onClick = { onAction(MainAction.UpdateSubscriptions) }) { Text("Обновить") }
+                    TextButton(onClick = { onAction(MainAction.UpdateSubscriptions) }) { Text("Обновить группу") }
                     TextButton(onClick = { advancedServers = true }) { Text("Все инструменты") }
                 }
                 var groupsOpen by remember { mutableStateOf(false) }
@@ -382,7 +417,8 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                         }
                     }
                 }
-                TextButton(onClick = { advancedServers = true }) { Text("Импорт, редактирование и проверка серверов") }
+                TextButton(onClick = { onNavigate(MainDestination.Subscriptions) }) { Text("Управление подписками") }
+                TextButton(onClick = { advancedServers = true }) { Text("Редактирование и тесты серверов") }
             }
         }
         return
@@ -423,7 +459,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                 }
                 Column(Modifier.padding(start = 12.dp).weight(1f)) {
                     Text("Pixel Shield", fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                    Text("Личный VPN  ·  5.0", color = colors.onSurfaceVariant, fontSize = 13.sp)
+                    Text("Личный VPN  ·  5.1", color = colors.onSurfaceVariant, fontSize = 13.sp)
                 }
                 TextButton(onClick = { appearance = true }) { Text("◐", fontSize = 25.sp) }
             }
@@ -507,7 +543,12 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
             Spacer(Modifier.height(12.dp))
             ShieldCard("Сервер", if (hasProfile) chosen?.profile?.remarks?.ifBlank { "Профиль выбран" } ?: "Профиль выбран" else "Добавьте VLESS или подписку", "Выбрать") { servers = true }
             Spacer(Modifier.height(8.dp))
-            ShieldCard("Подписка", "Импорт VLESS или HTTPS", "Добавить") { importOpen = true }
+            ShieldCard("Подписка", "Ссылка, QR-код, буфер обмена или файл", "Добавить") { importOpen = true }
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(onClick = { servers = true; onAction(MainAction.ImportQRcode) }, modifier = Modifier.weight(1f)) { Text("Сканировать QR") }
+                OutlinedButton(onClick = { onNavigate(MainDestination.Subscriptions) }, modifier = Modifier.weight(1f)) { Text("Подписки") }
+            }
             Spacer(Modifier.height(8.dp))
             ShieldCard("Проверка соединения", if (running) model.formatStatus(state.status) else "Доступно после запуска", "Тест", enabled = running && !state.isTesting && !probeNow) { onAction(MainAction.TestCurrentServer) }
             Spacer(Modifier.height(16.dp))
@@ -536,26 +577,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
             Text("Независимый клиент • v2rayNG / Xray", color = colors.onSurfaceVariant, fontSize = 12.sp, textAlign = TextAlign.Center)
         }
     }
-    if (importOpen) {
-        AlertDialog(onDismissRequest = { importOpen = false; link = ""; reveal = false }, title = { Text("Добавить подписку") },
-            text = { Column {
-                Text("Вставьте VLESS-ссылку или HTTPS-адрес. Не публикуйте его.")
-                Spacer(Modifier.height(12.dp))
-                OutlinedTextField(value = link, onValueChange = { link = it }, modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Личная ссылка") }, singleLine = true,
-                    visualTransformation = if (reveal) VisualTransformation.None else PasswordVisualTransformation())
-                TextButton(onClick = { reveal = !reveal }) { Text(if (reveal) "Скрыть ссылку" else "Показать ссылку") }
-            } },
-            confirmButton = { TextButton(enabled = link.trim().let { it.startsWith("vless://") || it.startsWith("https://") }, onClick = {
-                val value = link.trim()
-                link = ""
-                reveal = false
-                importOpen = false
-                onAction(MainAction.ImportBatchConfig(value))
-                servers = true
-            }) { Text("Импорт") } },
-            dismissButton = { TextButton(onClick = { importOpen = false; link = ""; reveal = false }) { Text("Отмена") } })
-    }
+
 }
 
 @Composable
