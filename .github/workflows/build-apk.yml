@@ -426,6 +426,7 @@ jobs:
                   _shieldScanPreparing.value = true
                   shieldScanPreparingJob = viewModelScope.launch {
                       try {
+                          filterConfig("")
                           val list = withContext(ioDispatcher) { loadGroup(group, forceRefresh = true) }
                           if (list.isEmpty()) {
                               toast("Нет профилей для проверки")
@@ -434,6 +435,10 @@ jobs:
                           if (uiState.value.isTesting) return@launch
                           if (allGroups) subscriptionIdChanged("")
                           testAllRealPing(false, group, list)
+                      } catch (cancelled: CancellationException) {
+                          throw cancelled
+                      } catch (error: Exception) {
+                          toast("Не удалось подготовить проверку профилей")
                       } finally {
                           _shieldScanPreparing.value = false
                       }
