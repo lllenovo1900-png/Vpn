@@ -137,7 +137,9 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
     val batchResults by model.shieldBatchResults.collectAsStateWithLifecycle()
     val scanGroup by model.shieldScanGroup.collectAsStateWithLifecycle()
     val scanPreparing by model.shieldScanPreparing.collectAsStateWithLifecycle()
-    val scanBusy = state.isTesting || scanPreparing
+    val scanActive by model.shieldScanActive.collectAsStateWithLifecycle()
+    val batchBusy = scanActive || scanPreparing
+    val scanBusy = state.isTesting || batchBusy
     var serverFilter by rememberSaveable { mutableStateOf(ShieldServerFilter.ALL) }
     var serverSearch by rememberSaveable { mutableStateOf("") }
     val groupNames = remember(state.groups) { state.groups.associate { it.id to it.remarks } }
@@ -563,8 +565,8 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                         FilledTonalButton(onClick = { importOpen = true }, modifier = Modifier.weight(1f)) { Text("+ Добавить") }
                         OutlinedButton(onClick = { onAction(MainAction.ImportQRcode) }, modifier = Modifier.weight(1f)) { Text("QR-код") }
                     }
-                    ShieldScanPanel(scanBusy, scanPreparing, scanTotal, batchResults,
-                        canScan = allProfiles.isNotEmpty(), onScan = { beginGlobalScan() },
+                    ShieldScanPanel(batchBusy, scanPreparing, scanTotal, batchResults,
+                        canScan = !scanBusy && allProfiles.isNotEmpty(), onScan = { beginGlobalScan() },
                         onCancel = { model.cancelShieldScan() }, scopeName = scanGroup?.let { groupNames[it] ?: "Подписка" })
                     Spacer(Modifier.height(12.dp))
                     Text("Подписки", fontWeight = FontWeight.SemiBold, fontSize = 19.sp)
@@ -572,7 +574,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                 items(state.groups, key = { "group:" + it.id }) { group ->
                     val members = if (group.id.isEmpty()) allProfiles else groupedProfiles[group.id].orEmpty()
                     ShieldSubscriptionRow(group.id, if (group.id.isEmpty()) "Все подписки" else group.remarks.ifBlank { "Подписка" },
-                        members.map { scanResults[it.guid] }, scanBusy, scanGroup == group.id,
+                        members.map { scanResults[it.guid] }, scanBusy, batchBusy && scanGroup == group.id,
                         selected = chosen?.let { group.id.isNotEmpty() && (it.profile.subscriptionId.ifEmpty { com.v2ray.ang.AppConfig.DEFAULT_SUBSCRIPTION_ID }) == group.id } == true,
                         onOpen = { openGroup(group.id) }, onScan = { scanGroupNow(group.id) })
                 }
@@ -610,8 +612,8 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                         FilledTonalButton(onClick = { importOpen = true }, modifier = Modifier.weight(1f)) { Text("+ Добавить") }
                         OutlinedButton(onClick = { onAction(MainAction.ImportQRcode) }, modifier = Modifier.weight(1f)) { Text("QR-код") }
                     }
-                    ShieldScanPanel(scanBusy, scanPreparing, scanTotal, batchResults,
-                        canScan = profiles.isNotEmpty(), onScan = { scanGroupNow(activeGroup) },
+                    ShieldScanPanel(batchBusy, scanPreparing, scanTotal, batchResults,
+                        canScan = !scanBusy && profiles.isNotEmpty(), onScan = { scanGroupNow(activeGroup) },
                         onCancel = { model.cancelShieldScan() },
                         scopeName = scanGroup?.let { groupNames[it] ?: "Подписка" },
                         actionLabel = if (activeGroup.isEmpty()) "Проверить все подписки" else "Проверить эту подписку")
@@ -761,8 +763,8 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
             ShieldCard("Текущий профиль", chosen?.let { it.profile.remarks.ifBlank { "Сервер" } +
                 " · " + ShieldServerOrder.label(scanResults[it.guid]) } ?: "Выберите сервер", "Серверы") { groupDetails = false; servers = true }
             Spacer(Modifier.height(8.dp))
-            ShieldScanPanel(scanBusy, scanPreparing, scanTotal, batchResults,
-                canScan = allProfiles.isNotEmpty(), onScan = { beginGlobalScan() },
+            ShieldScanPanel(batchBusy, scanPreparing, scanTotal, batchResults,
+                canScan = !scanBusy && allProfiles.isNotEmpty(), onScan = { beginGlobalScan() },
                 onCancel = { model.cancelShieldScan() }, scopeName = scanGroup?.let { groupNames[it] ?: "Подписка" })
             if (bestGlobal != null) {
                 Spacer(Modifier.height(8.dp))
@@ -776,7 +778,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
             state.groups.filter { it.id.isNotEmpty() }.forEach { group ->
                 val members = groupedProfiles[group.id].orEmpty()
                 ShieldSubscriptionRow(group.id, group.remarks.ifBlank { "Подписка" },
-                    members.map { scanResults[it.guid] }, scanBusy, scanGroup == group.id,
+                    members.map { scanResults[it.guid] }, scanBusy, batchBusy && scanGroup == group.id,
                     selected = chosen?.let { (it.profile.subscriptionId.ifEmpty { com.v2ray.ang.AppConfig.DEFAULT_SUBSCRIPTION_ID }) == group.id } == true,
                     onOpen = { openGroup(group.id) }, onScan = { scanGroupNow(group.id) })
                 Spacer(Modifier.height(6.dp))
@@ -921,7 +923,7 @@ private fun ShieldSubscriptionRow(id: String, name: String, results: List<Long?>
                     Text(name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Text("${results.size} проф. · $ok успешн. · $failed ошибок" + if (unknown > 0) " · $unknown без теста" else "",
                         color = colors.onSurfaceVariant, fontSize = 11.sp, maxLines = 2)
-                    Text(if (busy && testingThis) "Проверяется…" else if (best != null) "Лучший: $best мс" else if (failed > 0 && unknown == 0) "Нет успешных тестов" else "Без результатов",
+                    Text(if (testingThis) "Проверяется…" else if (best != null) "Лучший: $best мс" else if (failed > 0 && unknown == 0) "Нет успешных тестов" else "Без результатов",
                         fontSize = 12.sp, color = if (best != null) colors.onPrimaryContainer.takeIf { selected } ?: colors.tertiary else if (failed > 0 && unknown == 0) colors.error else colors.onSurfaceVariant)
                 }
                 Text("›", fontSize = 23.sp, color = colors.onSurfaceVariant, modifier = Modifier.padding(horizontal = 4.dp))
