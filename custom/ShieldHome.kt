@@ -27,6 +27,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -97,6 +99,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
     val accent = colors.tertiary
     var servers by rememberSaveable { mutableStateOf(false) }
     var advancedServers by rememberSaveable { mutableStateOf(false) }
+    var groupDetails by rememberSaveable { mutableStateOf(false) }
     var settings by rememberSaveable { mutableStateOf(false) }
     var appearance by rememberSaveable { mutableStateOf(false) }
     var lastToggle by remember { mutableStateOf(-10000L) }
@@ -131,11 +134,28 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
     val chosen = allProfiles.firstOrNull { it.guid == state.selectedGuid } ?: profiles.firstOrNull { it.guid == state.selectedGuid }
     val scanResults by model.shieldScanResults.collectAsStateWithLifecycle()
     val scanTotal by model.shieldScanTotal.collectAsStateWithLifecycle()
+    val batchResults by model.shieldBatchResults.collectAsStateWithLifecycle()
+    val scanGroup by model.shieldScanGroup.collectAsStateWithLifecycle()
     val scanPreparing by model.shieldScanPreparing.collectAsStateWithLifecycle()
     val scanBusy = state.isTesting || scanPreparing
     var serverFilter by rememberSaveable { mutableStateOf(ShieldServerFilter.ALL) }
     var serverSearch by rememberSaveable { mutableStateOf("") }
     val groupNames = remember(state.groups) { state.groups.associate { it.id to it.remarks } }
+    val groupedProfiles = remember(allProfiles) {
+        allProfiles.groupBy { it.profile.subscriptionId.ifEmpty { com.v2ray.ang.AppConfig.DEFAULT_SUBSCRIPTION_ID } }
+    }
+    fun openGroup(id: String) {
+        serverSearch = ""
+        serverFilter = ShieldServerFilter.ALL
+        onAction(MainAction.SelectGroup(id))
+        advancedServers = false
+        groupDetails = true
+        servers = true
+        settings = false
+    }
+    fun scanGroupNow(id: String) {
+        model.startShieldGroupScan(id)
+    }
     val bestGlobal = remember(allProfiles, scanResults) {
         allProfiles.filter { (scanResults[it.guid] ?: -1L) >= 0L }.minByOrNull { scanResults.getValue(it.guid) }
     }
@@ -206,6 +226,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
             shareDevice = false
             shareRedirect = false
             advancedServers = false
+            groupDetails = false
             settings = false
             servers = true
             importOpen = true
@@ -367,6 +388,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
         if (doctorOpen) doctorOpen = false
         else if (appearance) appearance = false
         else if (advancedServers) advancedServers = false
+        else if (servers && groupDetails) groupDetails = false
         else { servers = false; settings = false }
     }
 
@@ -384,7 +406,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
         lastProbe?.takeIf { lastProbeAt > 0L && SystemClock.elapsedRealtime() - lastProbeAt <= 360_000L })
     if (doctorOpen) {
         val report = listOf(
-            "Pixel Shield 6.0.2 beta",
+            "Pixel Shield 6.0.3 beta",
             "Android API: " + Build.VERSION.SDK_INT,
             "Ядро: Xray",
             "Состояние: " + health.label,
@@ -529,6 +551,40 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
         }
         return
     }
+    if (servers && !advancedServers && !groupDetails) {
+        Scaffold(containerColor = colors.background) { padding ->
+            LazyColumn(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
+                item {
+                    TextButton(onClick = { servers = false }) { Text("‹  Главная") }
+                    Text("Серверы", fontSize = 30.sp, fontWeight = FontWeight.Bold)
+                    Text("${state.groups.count { it.id.isNotEmpty() }} групп · ${allProfiles.size} профилей", color = colors.onSurfaceVariant)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilledTonalButton(onClick = { importOpen = true }, modifier = Modifier.weight(1f)) { Text("+ Добавить") }
+                        OutlinedButton(onClick = { onAction(MainAction.ImportQRcode) }, modifier = Modifier.weight(1f)) { Text("QR-код") }
+                    }
+                    ShieldScanPanel(scanBusy, scanPreparing, scanTotal, batchResults,
+                        canScan = allProfiles.isNotEmpty(), onScan = { beginGlobalScan() },
+                        onCancel = { model.cancelShieldScan() }, scopeName = scanGroup?.let { groupNames[it] ?: "Подписка" })
+                    Spacer(Modifier.height(12.dp))
+                    Text("Подписки", fontWeight = FontWeight.SemiBold, fontSize = 19.sp)
+                }
+                items(state.groups, key = { "group:" + it.id }) { group ->
+                    val members = if (group.id.isEmpty()) allProfiles else groupedProfiles[group.id].orEmpty()
+                    ShieldSubscriptionRow(group.id, if (group.id.isEmpty()) "Все подписки" else group.remarks.ifBlank { "Подписка" },
+                        members.map { scanResults[it.guid] }, scanBusy, scanGroup == group.id,
+                        selected = chosen?.let { group.id.isNotEmpty() && (it.profile.subscriptionId.ifEmpty { com.v2ray.ang.AppConfig.DEFAULT_SUBSCRIPTION_ID }) == group.id } == true,
+                        onOpen = { openGroup(group.id) }, onScan = { scanGroupNow(group.id) })
+                }
+                item {
+                    ShieldCard("Управление подписками", "Редактирование, обновление и настройки", "Открыть") { onNavigate(MainDestination.Subscriptions) }
+                    Spacer(Modifier.height(6.dp))
+                    ShieldCard("Все инструменты", "Расширенные настройки профилей", "Открыть") { advancedServers = true }
+                }
+            }
+        }
+        return
+    }
     if (servers && !advancedServers) {
         val activeGroup = state.selectedGroupId
         val visible = remember(profiles, scanResults, serverFilter, serverSearch) {
@@ -545,18 +601,20 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
             LazyColumn(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 16.dp)) {
                 item {
-                    TextButton(onClick = { servers = false }) { Text("‹  Главная") }
-                    Text("Серверы", fontSize = 30.sp, fontWeight = FontWeight.Bold)
-                    Text("${state.groups.count { it.id.isNotEmpty() }} групп · ${allProfiles.size} профилей", color = colors.onSurfaceVariant)
+                    TextButton(onClick = { groupDetails = false }) { Text("‹  Подписки") }
+                    Text(if (activeGroup.isEmpty()) "Все подписки" else groupNames[activeGroup].orEmpty().ifBlank { "Подписка" }, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+                    Text("${profiles.size} профилей", color = colors.onSurfaceVariant)
                 }
                 item {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilledTonalButton(onClick = { importOpen = true }, modifier = Modifier.weight(1f)) { Text("+ Добавить") }
                         OutlinedButton(onClick = { onAction(MainAction.ImportQRcode) }, modifier = Modifier.weight(1f)) { Text("QR-код") }
                     }
-                    ShieldScanPanel(scanBusy, scanPreparing, scanTotal, scanResults,
-                        canScan = allProfiles.isNotEmpty(), onScan = { beginGlobalScan() },
-                        onCancel = { model.cancelShieldScan() })
+                    ShieldScanPanel(scanBusy, scanPreparing, scanTotal, batchResults,
+                        canScan = profiles.isNotEmpty(), onScan = { scanGroupNow(activeGroup) },
+                        onCancel = { model.cancelShieldScan() },
+                        scopeName = scanGroup?.let { groupNames[it] ?: "Подписка" },
+                        actionLabel = if (activeGroup.isEmpty()) "Проверить все подписки" else "Проверить эту подписку")
                     if (bestVisible != null) {
                         Spacer(Modifier.height(8.dp))
                         ShieldCard("Лучший по последнему тесту", bestVisible.profile.remarks.ifBlank { "Сервер" } +
@@ -567,23 +625,8 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                     }
                 }
                 item {
-                    Text("Подписки", fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        state.groups.forEach { group ->
-                            val count = if (group.id.isEmpty()) allProfiles.size else allProfiles.count {
-                                (it.profile.subscriptionId.ifEmpty { com.v2ray.ang.AppConfig.DEFAULT_SUBSCRIPTION_ID }) == group.id
-                            }
-                            FilterChip(selected = group.id == activeGroup, enabled = !scanBusy,
-                                onClick = { serverFilter = ShieldServerFilter.ALL; onAction(MainAction.SelectGroup(group.id)) },
-                                label = { Text((if (group.id.isEmpty()) "Все подписки" else group.remarks.ifBlank { "Подписка" }) + " · $count") })
-                        }
-                    }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { serverFilter = ShieldServerFilter.ALL; model.startShieldScan(false) },
-                            enabled = !scanBusy && profiles.isNotEmpty(), modifier = Modifier.weight(1f)) { Text("Тест группы") }
-                        OutlinedButton(onClick = { onAction(MainAction.UpdateSubscriptions) }, enabled = !scanBusy,
-                            modifier = Modifier.weight(1f)) { Text("Обновить") }
-                    }
+                    OutlinedButton(onClick = { onAction(MainAction.UpdateSubscriptions) }, enabled = !scanBusy,
+                        modifier = Modifier.fillMaxWidth()) { Text("Обновить подписку") }
                     OutlinedTextField(value = serverSearch, onValueChange = { serverSearch = it },
                         modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("Поиск профиля") })
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -610,6 +653,8 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                     Card(colors = CardDefaults.cardColors(containerColor = if (item.guid == state.selectedGuid) colors.primaryContainer else colors.surfaceContainer),
                         shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
                         Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                            ShieldRowIcon("profile:" + item.guid, "signal", Modifier.size(40.dp))
+                            Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(item.profile.remarks.ifBlank { "Сервер" }, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
                                 Text(listOf(group, item.profile.configType.name).filter { it.isNotBlank() }.joinToString(" · "),
@@ -650,7 +695,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                 Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 8.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly) {
                     Button(onClick = {}, colors = ButtonDefaults.buttonColors(containerColor = colors.primaryContainer, contentColor = colors.onPrimaryContainer)) { Text("Главная") }
-                    TextButton(onClick = { servers = true }) { Text("Серверы") }
+                    TextButton(onClick = { groupDetails = false; servers = true }) { Text("Серверы") }
                     TextButton(onClick = { settings = true }) { Text("Настройки") }
                 }
             }
@@ -667,7 +712,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                 }
                 Column(Modifier.padding(start = 12.dp).weight(1f)) {
                     Text("Pixel Shield", fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                    Text("Личный VPN  ·  6.0.2 beta", color = colors.onSurfaceVariant, fontSize = 13.sp)
+                    Text("Личный VPN  ·  6.0.3 beta", color = colors.onSurfaceVariant, fontSize = 13.sp)
                 }
                 TextButton(onClick = { appearance = true }) { Text("◐", fontSize = 25.sp) }
             }
@@ -714,18 +759,29 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
             }
             Spacer(Modifier.height(14.dp))
             ShieldCard("Текущий профиль", chosen?.let { it.profile.remarks.ifBlank { "Сервер" } +
-                " · " + ShieldServerOrder.label(scanResults[it.guid]) } ?: "Выберите сервер", "Серверы") { servers = true }
+                " · " + ShieldServerOrder.label(scanResults[it.guid]) } ?: "Выберите сервер", "Серверы") { groupDetails = false; servers = true }
             Spacer(Modifier.height(8.dp))
-            ShieldScanPanel(scanBusy, scanPreparing, scanTotal, scanResults,
+            ShieldScanPanel(scanBusy, scanPreparing, scanTotal, batchResults,
                 canScan = allProfiles.isNotEmpty(), onScan = { beginGlobalScan() },
-                onCancel = { model.cancelShieldScan() })
+                onCancel = { model.cancelShieldScan() }, scopeName = scanGroup?.let { groupNames[it] ?: "Подписка" })
             if (bestGlobal != null) {
                 Spacer(Modifier.height(8.dp))
                 ShieldCard("Лучший из всех подписок", bestGlobal.profile.remarks.ifBlank { "Сервер" } +
                     " · " + ShieldServerOrder.label(scanResults[bestGlobal.guid]), "Выбрать",
                     enabled = !scanBusy && bestGlobal.guid != state.selectedGuid) { onAction(MainAction.SelectServer(bestGlobal.guid)) }
             }
-            TextButton(onClick = { onAction(MainAction.SelectGroup("")); serverFilter = ShieldServerFilter.ALL; servers = true }) {
+            Spacer(Modifier.height(14.dp))
+            Text("Мои подписки", modifier = Modifier.fillMaxWidth(), fontWeight = FontWeight.SemiBold, fontSize = 20.sp)
+            Spacer(Modifier.height(6.dp))
+            state.groups.filter { it.id.isNotEmpty() }.forEach { group ->
+                val members = groupedProfiles[group.id].orEmpty()
+                ShieldSubscriptionRow(group.id, group.remarks.ifBlank { "Подписка" },
+                    members.map { scanResults[it.guid] }, scanBusy, scanGroup == group.id,
+                    selected = chosen?.let { (it.profile.subscriptionId.ifEmpty { com.v2ray.ang.AppConfig.DEFAULT_SUBSCRIPTION_ID }) == group.id } == true,
+                    onOpen = { openGroup(group.id) }, onScan = { scanGroupNow(group.id) })
+                Spacer(Modifier.height(6.dp))
+            }
+            TextButton(onClick = { groupDetails = false; servers = true }) {
                 Text("Все результаты и подписки")
             }
             Spacer(Modifier.height(18.dp))
@@ -805,15 +861,90 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
 }
 
 @Composable
+private fun ShieldRowIcon(key: String, kind: String, modifier: Modifier = Modifier) {
+    val dark = MaterialTheme.colorScheme.background.luminance() < .4f
+    val backgrounds = if (dark) listOf(Color(0xFF254664), Color(0xFF314E3B), Color(0xFF584563),
+        Color(0xFF604726), Color(0xFF62404B), Color(0xFF254F51)) else
+        listOf(Color(0xFFD4E5FF), Color(0xFFD5F0DC), Color(0xFFEADDF9), Color(0xFFFFE6B9), Color(0xFFFFDCE6), Color(0xFFC9EEEE))
+    val foregrounds = if (dark) listOf(Color(0xFFB7D7FF), Color(0xFFBDECC8), Color(0xFFE7CAFF),
+        Color(0xFFFFD597), Color(0xFFFFC5D6), Color(0xFFA9E5E5)) else
+        listOf(Color(0xFF234C83), Color(0xFF245A38), Color(0xFF66428A), Color(0xFF754B08), Color(0xFF883D57), Color(0xFF195B60))
+    val i = Math.floorMod(key.hashCode(), backgrounds.size)
+    val fg = foregrounds[i]
+    Box(modifier.background(backgrounds[i], RoundedCornerShape(15.dp)), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.size(24.dp)) {
+            val w = size.width
+            val h = size.height
+            val stroke = 1.8.dp.toPx()
+            when (kind) {
+                "globe" -> {
+                    drawCircle(fg, radius = w * .42f, style = Stroke(stroke))
+                    drawOval(fg, topLeft = Offset(w * .29f, h * .08f), size = Size(w * .42f, h * .84f), style = Stroke(stroke))
+                    drawLine(fg, Offset(w * .1f, h * .5f), Offset(w * .9f, h * .5f), stroke)
+                }
+                "signal" -> {
+                    for (n in 0..2) drawLine(fg, Offset(w * (.22f + n * .28f), h * .82f),
+                        Offset(w * (.22f + n * .28f), h * (.57f - n * .2f)), stroke * 1.7f, StrokeCap.Round)
+                }
+                else -> {
+                    val p = androidx.compose.ui.graphics.Path().apply {
+                        moveTo(w * .5f, h * .08f); lineTo(w * .87f, h * .23f)
+                        lineTo(w * .82f, h * .64f); quadraticBezierTo(w * .75f, h * .83f, w * .5f, h * .94f)
+                        quadraticBezierTo(w * .25f, h * .83f, w * .18f, h * .64f)
+                        lineTo(w * .13f, h * .23f); close()
+                    }
+                    drawPath(p, fg, style = Stroke(stroke))
+                    drawLine(fg, Offset(w * .32f, h * .5f), Offset(w * .46f, h * .64f), stroke, StrokeCap.Round)
+                    drawLine(fg, Offset(w * .46f, h * .64f), Offset(w * .69f, h * .36f), stroke, StrokeCap.Round)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShieldSubscriptionRow(id: String, name: String, results: List<Long?>, busy: Boolean,
+                                  testingThis: Boolean, selected: Boolean, onOpen: () -> Unit, onScan: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val best = results.filterNotNull().filter { it >= 0 }.minOrNull()
+    val ok = results.count { it != null && it >= 0 }
+    val failed = results.count { it != null && it < 0 }
+    val unknown = results.size - ok - failed
+    Surface(color = if (selected) colors.primaryContainer else colors.surfaceContainer,
+        shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.weight(1f).clickable(onClick = onOpen).heightIn(min = 60.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                ShieldRowIcon("subscription:" + id, "globe", Modifier.size(44.dp))
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text("${results.size} проф. · $ok успешн. · $failed ошибок" + if (unknown > 0) " · $unknown без теста" else "",
+                        color = colors.onSurfaceVariant, fontSize = 11.sp, maxLines = 2)
+                    Text(if (busy && testingThis) "Проверяется…" else if (best != null) "Лучший: $best мс" else if (failed > 0 && unknown == 0) "Нет успешных тестов" else "Без результатов",
+                        fontSize = 12.sp, color = if (best != null) colors.onPrimaryContainer.takeIf { selected } ?: colors.tertiary else if (failed > 0 && unknown == 0) colors.error else colors.onSurfaceVariant)
+                }
+                Text("›", fontSize = 23.sp, color = colors.onSurfaceVariant, modifier = Modifier.padding(horizontal = 4.dp))
+            }
+            Spacer(Modifier.width(4.dp))
+            FilledTonalButton(onClick = onScan, enabled = !busy && results.isNotEmpty(),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) { Text("Пинг", fontSize = 13.sp) }
+        }
+    }
+}
+
+@Composable
 private fun ShieldScanPanel(busy: Boolean, preparing: Boolean, total: Int, results: Map<String, Long>,
-                            canScan: Boolean, onScan: () -> Unit, onCancel: () -> Unit) {
+                            canScan: Boolean, onScan: () -> Unit, onCancel: () -> Unit,
+                            scopeName: String? = null, actionLabel: String = "Проверить все подписки") {
     val colors = MaterialTheme.colorScheme
     val ok = results.values.count { it >= 0 }
     val fail = results.values.count { it < 0 }
     Card(colors = CardDefaults.cardColors(containerColor = colors.surfaceContainer),
         shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp)) {
-            Text("Проверка всех профилей", fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+            Text("Проверка профилей", fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+            if (scopeName != null) Text("Последняя группа: " + scopeName.ifBlank { "Все подписки" }, color = colors.onSurfaceVariant, fontSize = 12.sp)
             Text("Реальный тест Xray через каждый профиль, не только TCP-пинг.", color = colors.onSurfaceVariant, fontSize = 12.sp)
             Spacer(Modifier.height(8.dp))
             Text(if (preparing) "Подготовка списка…" else if (total > 0) "Последний тест: ${results.size} / $total · рабочие $ok · ошибки $fail" else "Ещё не проверено",
@@ -825,7 +956,7 @@ private fun ShieldScanPanel(busy: Boolean, preparing: Boolean, total: Int, resul
             }
             Spacer(Modifier.height(8.dp))
             Button(onClick = if (busy) onCancel else onScan, enabled = busy || canScan, modifier = Modifier.fillMaxWidth()) {
-                Text(if (busy) "Остановить проверку" else "Проверить все подписки")
+                Text(if (busy) "Остановить проверку" else actionLabel)
             }
             Text("Проверки запускаются вручную; серверы не удаляются автоматически.", fontSize = 12.sp, color = colors.onSurfaceVariant)
         }
@@ -837,6 +968,12 @@ private fun ShieldCard(title: String, subtitle: String, action: String, enabled:
     val colors = MaterialTheme.colorScheme
     Card(colors = CardDefaults.cardColors(containerColor = colors.surfaceContainer), shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            ShieldRowIcon(title, when {
+                title.contains("Сервер") || title.contains("Подписк", true) || title.contains("профил", true) -> "globe"
+                title.contains("Провер") || title.contains("Doctor") || title.contains("Network") || title.contains("Recovery") -> "signal"
+                else -> "shield"
+            }, Modifier.size(40.dp))
+            Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Text(title, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
                 Spacer(Modifier.height(4.dp))
