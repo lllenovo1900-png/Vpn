@@ -14,6 +14,7 @@ import com.v2ray.ang.ui.mobile.compose.ThemeManager
 import com.v2ray.ang.ui.mobile.compose.shieldPalettes
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.items
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -125,7 +126,24 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
     var confirmRecovery by remember { mutableStateOf(false) }
     val profilesFlow = remember(state.selectedGroupId) { model.serversForGroup(state.selectedGroupId) }
     val profiles by profilesFlow.collectAsStateWithLifecycle()
-    val chosen = profiles.firstOrNull { it.guid == state.selectedGuid }
+    val allProfilesFlow = remember { model.serversForGroup("") }
+    val allProfiles by allProfilesFlow.collectAsStateWithLifecycle()
+    val chosen = allProfiles.firstOrNull { it.guid == state.selectedGuid } ?: profiles.firstOrNull { it.guid == state.selectedGuid }
+    val scanResults by model.shieldScanResults.collectAsStateWithLifecycle()
+    val scanTotal by model.shieldScanTotal.collectAsStateWithLifecycle()
+    val scanPreparing by model.shieldScanPreparing.collectAsStateWithLifecycle()
+    val scanBusy = state.isTesting || scanPreparing
+    var serverFilter by rememberSaveable { mutableStateOf(ShieldServerFilter.ALL) }
+    var serverSearch by rememberSaveable { mutableStateOf("") }
+    val groupNames = remember(state.groups) { state.groups.associate { it.id to it.remarks } }
+    val bestGlobal = remember(allProfiles, scanResults) {
+        allProfiles.filter { (scanResults[it.guid] ?: -1L) >= 0L }.minByOrNull { scanResults.getValue(it.guid) }
+    }
+    fun beginGlobalScan() {
+        serverSearch = ""
+        serverFilter = ShieldServerFilter.ALL
+        model.startShieldScan(true)
+    }
 
     var importOpen by remember { mutableStateOf(false) }
     var link by remember { mutableStateOf("") }
@@ -366,7 +384,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
         lastProbe?.takeIf { lastProbeAt > 0L && SystemClock.elapsedRealtime() - lastProbeAt <= 360_000L })
     if (doctorOpen) {
         val report = listOf(
-            "Pixel Shield 6.0.1 beta",
+            "Pixel Shield 6.0.2 beta",
             "Android API: " + Build.VERSION.SDK_INT,
             "Ядро: Xray",
             "Состояние: " + health.label,
@@ -512,58 +530,103 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
         return
     }
     if (servers && !advancedServers) {
-        val category = route?.transport ?: "Нет данных"
-        val revision = memoryRevision
-        val best = remember(profiles, category, revision, state.selectedGuid) {
-            profiles.filter { it.guid != state.selectedGuid }.mapNotNull { item ->
-                val key = memoryKey(item.guid, category)
-                val n = prefs.getInt(key + "_n", 0)
-                val good = prefs.getInt(key + "_g", 0)
-                ShieldEngine.recoveryRank(n, good, prefs.getLong(key + "_ms", 0))?.let { item to it }
-            }.maxByOrNull { it.second }?.first
+        val activeGroup = state.selectedGroupId
+        val visible = remember(profiles, scanResults, serverFilter, serverSearch) {
+            profiles.filter { item ->
+                ShieldServerOrder.matches(serverFilter, scanResults[item.guid]) &&
+                    (serverSearch.isBlank() || item.profile.remarks.contains(serverSearch, true) ||
+                        item.profile.configType.name.contains(serverSearch, true))
+            }.sortedWith(compareBy<com.v2ray.ang.dto.entities.ServersCache> { ShieldServerOrder.rank(scanResults[it.guid]) }
+                .thenBy { ShieldServerOrder.delayOrder(scanResults[it.guid]) }
+                .thenBy { it.profile.remarks.lowercase(Locale.ROOT) })
         }
+        val bestVisible = profiles.filter { (scanResults[it.guid] ?: -1L) >= 0L }.minByOrNull { scanResults.getValue(it.guid) }
         Scaffold(containerColor = colors.background) { padding ->
-            Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
-                TextButton(onClick = { servers = false }) { Text("‹  Главная") }
-                Text("Серверы", fontSize = 30.sp, fontWeight = FontWeight.Bold)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilledTonalButton(onClick = { importOpen = true }, modifier = Modifier.weight(1f)) { Text("+ Добавить") }
-                    OutlinedButton(onClick = { onAction(MainAction.ImportQRcode) }, modifier = Modifier.weight(1f)) { Text("QR-код") }
+            LazyColumn(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 16.dp)) {
+                item {
+                    TextButton(onClick = { servers = false }) { Text("‹  Главная") }
+                    Text("Серверы", fontSize = 30.sp, fontWeight = FontWeight.Bold)
+                    Text("${state.groups.count { it.id.isNotEmpty() }} групп · ${allProfiles.size} профилей", color = colors.onSurfaceVariant)
                 }
-                Spacer(Modifier.height(8.dp))
-                Text("Network Brain · $category", color = colors.onSurfaceVariant)
-                if (best != null) {
-                    ShieldCard("Измеренный резерв", best.profile.remarks.ifBlank { "Сервер" }, "Выбрать") { onAction(MainAction.SelectServer(best.guid)) }
-                } else Text("Рекомендация появится после локальных наблюдений.", fontSize = 13.sp, color = colors.onSurfaceVariant)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    TextButton(onClick = { onAction(MainAction.UpdateSubscriptions) }) { Text("Обновить группу") }
-                    TextButton(onClick = { advancedServers = true }) { Text("Все инструменты") }
-                }
-                var groupsOpen by remember { mutableStateOf(false) }
-                Box {
-                    OutlinedButton(onClick = { groupsOpen = true }) { Text(state.groups.firstOrNull { it.id == state.selectedGroupId }?.remarks ?: "Группа серверов") }
-                    DropdownMenu(expanded = groupsOpen, onDismissRequest = { groupsOpen = false }) {
-                        state.groups.forEach { group -> DropdownMenuItem(text = { Text(group.remarks.ifBlank { "Все" }) },
-                            onClick = { groupsOpen = false; onAction(MainAction.SelectGroup(group.id)) }) }
+                item {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilledTonalButton(onClick = { importOpen = true }, modifier = Modifier.weight(1f)) { Text("+ Добавить") }
+                        OutlinedButton(onClick = { onAction(MainAction.ImportQRcode) }, modifier = Modifier.weight(1f)) { Text("QR-код") }
                     }
-                }
-                Spacer(Modifier.height(8.dp))
-                LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(profiles, key = { it.guid }) { item ->
-                        val key = memoryKey(item.guid, category)
-                        val n = prefs.getInt(key + "_n", 0)
-                        val g = prefs.getInt(key + "_g", 0)
-                        val stats = if (n >= 3) " · ${100 * g / n}% успешных тестов ($n)" else " · мало данных"
-                        val smoothed = prefs.getLong(key + "_ms", 0)
-                        val latency = if (smoothed > 0) " · ~$smoothed мс" else if (item.testDelayMillis > 0) " · ${item.testDelayMillis} мс" else ""
-                        ShieldCard(item.profile.remarks.ifBlank { "Сервер" }, item.profile.configType.name + latency + stats,
-                            if (item.guid == state.selectedGuid) "Выбран" else "Выбрать", item.guid != state.selectedGuid) {
-                            onAction(MainAction.SelectServer(item.guid))
+                    ShieldScanPanel(scanBusy, scanPreparing, scanTotal, scanResults,
+                        canScan = allProfiles.isNotEmpty(), onScan = { beginGlobalScan() },
+                        onCancel = { model.cancelShieldScan() })
+                    if (bestVisible != null) {
+                        Spacer(Modifier.height(8.dp))
+                        ShieldCard("Лучший по последнему тесту", bestVisible.profile.remarks.ifBlank { "Сервер" } +
+                            " · " + ShieldServerOrder.label(scanResults[bestVisible.guid]), "Выбрать",
+                            enabled = !scanBusy && bestVisible.guid != state.selectedGuid) {
+                            onAction(MainAction.SelectServer(bestVisible.guid))
                         }
                     }
                 }
-                TextButton(onClick = { onNavigate(MainDestination.Subscriptions) }) { Text("Управление подписками") }
-                TextButton(onClick = { advancedServers = true }) { Text("Редактирование и тесты серверов") }
+                item {
+                    Text("Подписки", fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        state.groups.forEach { group ->
+                            val count = if (group.id.isEmpty()) allProfiles.size else allProfiles.count {
+                                (it.profile.subscriptionId.ifEmpty { com.v2ray.ang.AppConfig.DEFAULT_SUBSCRIPTION_ID }) == group.id
+                            }
+                            FilterChip(selected = group.id == activeGroup, enabled = !scanBusy,
+                                onClick = { serverFilter = ShieldServerFilter.ALL; onAction(MainAction.SelectGroup(group.id)) },
+                                label = { Text((if (group.id.isEmpty()) "Все подписки" else group.remarks.ifBlank { "Подписка" }) + " · $count") })
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { serverFilter = ShieldServerFilter.ALL; model.startShieldScan(false) },
+                            enabled = !scanBusy && profiles.isNotEmpty(), modifier = Modifier.weight(1f)) { Text("Тест группы") }
+                        OutlinedButton(onClick = { onAction(MainAction.UpdateSubscriptions) }, enabled = !scanBusy,
+                            modifier = Modifier.weight(1f)) { Text("Обновить") }
+                    }
+                    OutlinedTextField(value = serverSearch, onValueChange = { serverSearch = it },
+                        modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("Поиск профиля") })
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ShieldServerFilter.entries.forEach { f ->
+                            val count = profiles.count { ShieldServerOrder.matches(f, scanResults[it.guid]) }
+                            FilterChip(selected = serverFilter == f, onClick = { serverFilter = f },
+                                label = { Text("${f.title} · $count", fontSize = 12.sp) })
+                        }
+                    }
+                    Text("Успешные тесты сверху, по задержке. Ошибка теста не означает, что сервер навсегда нерабочий.",
+                        fontSize = 12.sp, color = colors.onSurfaceVariant)
+                }
+                if (visible.isEmpty()) item {
+                    Text("Нет профилей с выбранным фильтром.", color = colors.onSurfaceVariant, modifier = Modifier.padding(vertical = 12.dp))
+                }
+                items(visible, key = { it.guid }) { item ->
+                    val delay = scanResults[item.guid]
+                    val group = groupNames[item.profile.subscriptionId.ifEmpty { com.v2ray.ang.AppConfig.DEFAULT_SUBSCRIPTION_ID }].orEmpty()
+                    val statusColor = when {
+                        delay == null -> colors.onSurfaceVariant
+                        delay < 0 -> colors.error
+                        else -> colors.tertiary
+                    }
+                    Card(colors = CardDefaults.cardColors(containerColor = if (item.guid == state.selectedGuid) colors.primaryContainer else colors.surfaceContainer),
+                        shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
+                        Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(item.profile.remarks.ifBlank { "Сервер" }, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                                Text(listOf(group, item.profile.configType.name).filter { it.isNotBlank() }.joinToString(" · "),
+                                    color = colors.onSurfaceVariant, fontSize = 12.sp)
+                                Text(ShieldServerOrder.label(delay), color = statusColor, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                            }
+                            TextButton(onClick = { onAction(MainAction.SelectServer(item.guid)) },
+                                enabled = !scanBusy && item.guid != state.selectedGuid) {
+                                Text(if (item.guid == state.selectedGuid) "Выбран" else "Выбрать")
+                            }
+                        }
+                    }
+                }
+                item {
+                    TextButton(onClick = { onNavigate(MainDestination.Subscriptions) }) { Text("Управление подписками") }
+                    TextButton(onClick = { advancedServers = true }) { Text("Все инструменты и редактирование") }
+                }
             }
         }
         return
@@ -604,7 +667,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                 }
                 Column(Modifier.padding(start = 12.dp).weight(1f)) {
                     Text("Pixel Shield", fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                    Text("Личный VPN  ·  6.0.1 beta", color = colors.onSurfaceVariant, fontSize = 13.sp)
+                    Text("Личный VPN  ·  6.0.2 beta", color = colors.onSurfaceVariant, fontSize = 13.sp)
                 }
                 TextButton(onClick = { appearance = true }) { Text("◐", fontSize = 25.sp) }
             }
@@ -649,6 +712,22 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                     }
                 }
             }
+            Spacer(Modifier.height(14.dp))
+            ShieldCard("Текущий профиль", chosen?.let { it.profile.remarks.ifBlank { "Сервер" } +
+                " · " + ShieldServerOrder.label(scanResults[it.guid]) } ?: "Выберите сервер", "Серверы") { servers = true }
+            Spacer(Modifier.height(8.dp))
+            ShieldScanPanel(scanBusy, scanPreparing, scanTotal, scanResults,
+                canScan = allProfiles.isNotEmpty(), onScan = { beginGlobalScan() },
+                onCancel = { model.cancelShieldScan() })
+            if (bestGlobal != null) {
+                Spacer(Modifier.height(8.dp))
+                ShieldCard("Лучший из всех подписок", bestGlobal.profile.remarks.ifBlank { "Сервер" } +
+                    " · " + ShieldServerOrder.label(scanResults[bestGlobal.guid]), "Выбрать",
+                    enabled = !scanBusy && bestGlobal.guid != state.selectedGuid) { onAction(MainAction.SelectServer(bestGlobal.guid)) }
+            }
+            TextButton(onClick = { onAction(MainAction.SelectGroup("")); serverFilter = ShieldServerFilter.ALL; servers = true }) {
+                Text("Все результаты и подписки")
+            }
             Spacer(Modifier.height(18.dp))
             Card(colors = CardDefaults.cardColors(containerColor = colors.surfaceContainer), shape = RoundedCornerShape(28.dp),
                 modifier = Modifier.fillMaxWidth()) {
@@ -686,8 +765,6 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                 }
             }
             Spacer(Modifier.height(12.dp))
-            ShieldCard("Сервер", if (hasProfile) chosen?.profile?.remarks?.ifBlank { "Профиль выбран" } ?: "Профиль выбран" else "Добавьте VLESS или подписку", "Выбрать") { servers = true }
-            Spacer(Modifier.height(8.dp))
             ShieldCard("Подписка", "Ссылка, QR-код, буфер обмена или файл", "Добавить") { importOpen = true }
             Spacer(Modifier.height(8.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -725,6 +802,34 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
         }
     }
 
+}
+
+@Composable
+private fun ShieldScanPanel(busy: Boolean, preparing: Boolean, total: Int, results: Map<String, Long>,
+                            canScan: Boolean, onScan: () -> Unit, onCancel: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val ok = results.values.count { it >= 0 }
+    val fail = results.values.count { it < 0 }
+    Card(colors = CardDefaults.cardColors(containerColor = colors.surfaceContainer),
+        shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp)) {
+            Text("Проверка всех профилей", fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+            Text("Реальный тест Xray через каждый профиль, не только TCP-пинг.", color = colors.onSurfaceVariant, fontSize = 12.sp)
+            Spacer(Modifier.height(8.dp))
+            Text(if (preparing) "Подготовка списка…" else if (total > 0) "Последний тест: ${results.size} / $total · рабочие $ok · ошибки $fail" else "Ещё не проверено",
+                fontSize = 13.sp, color = colors.onSurface)
+            if (busy) {
+                Spacer(Modifier.height(8.dp))
+                if (preparing || total == 0) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                else LinearProgressIndicator(progress = { (results.size.toFloat() / total).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+            }
+            Spacer(Modifier.height(8.dp))
+            Button(onClick = if (busy) onCancel else onScan, enabled = busy || canScan, modifier = Modifier.fillMaxWidth()) {
+                Text(if (busy) "Остановить проверку" else "Проверить все подписки")
+            }
+            Text("Проверки запускаются вручную; серверы не удаляются автоматически.", fontSize = 12.sp, color = colors.onSurfaceVariant)
+        }
+    }
 }
 
 @Composable
