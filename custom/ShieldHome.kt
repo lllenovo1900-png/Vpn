@@ -125,6 +125,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
     var importOpen by remember { mutableStateOf(false) }
     var link by remember { mutableStateOf("") }
     var reveal by remember { mutableStateOf(false) }
+    var shareDevice by remember { mutableStateOf(false) }
     var elapsed by remember { mutableStateOf<Long?>(null) }
     var route by remember { mutableStateOf<RouteSample?>(null) }
     var pulse by remember { mutableStateOf<List<RouteSample>>(emptyList()) }
@@ -286,7 +287,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
             dismissButton = { TextButton(onClick = { confirmRecovery = false }) { Text("Отмена") } })
     }
     if (importOpen) {
-        val closeImport = { importOpen = false; link = ""; reveal = false }
+        val closeImport = { importOpen = false; link = ""; reveal = false; shareDevice = false }
         AlertDialog(onDismissRequest = closeImport, title = { Text("Добавить подключение") },
             text = { Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text("Вставьте ссылку, список конфигураций или используйте другой способ импорта.")
@@ -295,6 +296,13 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                     label = { Text("Личная ссылка / конфигурация") }, minLines = 1, maxLines = 4,
                     visualTransformation = if (reveal) VisualTransformation.None else PasswordVisualTransformation())
                 TextButton(onClick = { reveal = !reveal }) { Text(if (reveal) "Скрыть" else "Показать") }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = shareDevice, onCheckedChange = { shareDevice = it })
+                    Column(Modifier.weight(1f)) {
+                        Text("Совместимость HWID")
+                        Text("Для этой HTTPS-подписки: отправлять поставщику ID приложения на устройстве, модель и версию Android. Может занять место в лимите устройств. Повторный импорт без галочки отключает передачу.", fontSize = 12.sp, color = colors.onSurfaceVariant)
+                    }
+                }
                 FilledTonalButton(onClick = {
                     closeImport(); settings = false; servers = true; onAction(MainAction.ImportQRcode)
                 }, modifier = Modifier.fillMaxWidth()) { Text("Сканировать QR-код") }
@@ -311,8 +319,9 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
             } },
             confirmButton = { TextButton(enabled = link.isNotBlank(), onClick = {
                 val value = link.trim().trimStart('\uFEFF').trim()
+                val consent = shareDevice
                 closeImport(); settings = false; servers = true
-                onAction(MainAction.ImportBatchConfig(value))
+                model.importShieldSubscription(value, consent)
             }) { Text("Импорт") } },
             dismissButton = { TextButton(onClick = closeImport) { Text("Отмена") } })
     }
@@ -459,7 +468,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                 }
                 Column(Modifier.padding(start = 12.dp).weight(1f)) {
                     Text("Pixel Shield", fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                    Text("Личный VPN  ·  5.2", color = colors.onSurfaceVariant, fontSize = 13.sp)
+                    Text("Личный VPN  ·  5.3", color = colors.onSurfaceVariant, fontSize = 13.sp)
                 }
                 TextButton(onClick = { appearance = true }) { Text("◐", fontSize = 25.sp) }
             }
