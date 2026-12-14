@@ -422,7 +422,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
         lastProbe?.takeIf { lastProbeAt > 0L && SystemClock.elapsedRealtime() - lastProbeAt <= 360_000L })
     if (doctorOpen) {
         val report = listOf(
-            "Pixel Shield 6.0.5 beta",
+            "Pixel Shield 6.0.6 beta",
             "Android API: " + Build.VERSION.SDK_INT,
             "Ядро: Xray",
             "Состояние: " + health.label,
@@ -828,7 +828,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                         }
                         Column(Modifier.padding(start = 12.dp).weight(1f)) {
                             Text("Pixel Shield", fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                            Text("Личный VPN  ·  6.0.5 beta", color = colors.onSurfaceVariant, fontSize = 13.sp)
+                            Text("Личный VPN  ·  6.0.6 beta", color = colors.onSurfaceVariant, fontSize = 13.sp)
                         }
                     }
 
@@ -887,7 +887,18 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                     horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("Мои подписки", fontWeight = FontWeight.SemiBold, fontSize = 20.sp,
                         modifier = Modifier.weight(1f))
-                    TextButton(onClick = { importOpen = true }) { Text("+ Добавить") }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalButton(onClick = { importOpen = true }, modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)) {
+                        Text("+ Подписка", maxLines = 1, fontSize = 13.sp)
+                    }
+                    FilledTonalButton(onClick = { onAction(MainAction.ImportQRcode) }, modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)) {
+                        ShieldRowIcon("quick:qr", "qr", Modifier.size(24.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("QR-сканер", maxLines = 1, fontSize = 13.sp)
+                    }
                 }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -940,6 +951,16 @@ private fun ShieldRowIcon(key: String, kind: String, modifier: Modifier = Modifi
                     drawCircle(fg, radius = w * .42f, style = Stroke(stroke))
                     drawOval(fg, topLeft = Offset(w * .29f, h * .08f), size = Size(w * .42f, h * .84f), style = Stroke(stroke))
                     drawLine(fg, Offset(w * .1f, h * .5f), Offset(w * .9f, h * .5f), stroke)
+                }
+                "qr" -> {
+                    val unit = w / 7f
+                    for ((x, y) in listOf(0 to 0, 4 to 0, 0 to 4)) {
+                        val origin = Offset(x * unit, y * unit)
+                        drawRect(fg, topLeft = origin, size = Size(3 * unit, 3 * unit), style = Stroke(stroke * .7f))
+                        drawRect(fg, topLeft = origin + Offset(unit, unit), size = Size(unit, unit))
+                    }
+                    for ((x, y) in listOf(4 to 4, 6 to 4, 5 to 5, 4 to 6, 6 to 6))
+                        drawRect(fg, topLeft = Offset(x * unit, y * unit), size = Size(unit, unit))
                 }
                 "signal" -> {
                     for (n in 0..2) drawLine(fg, Offset(w * (.22f + n * .28f), h * .82f),
