@@ -413,6 +413,10 @@ jobs:
           anchor = '    fun testAllRealPing(onlyTcp: Boolean = false) {'
           s = replace_once(s, anchor, '''    private val _shieldScanResults = MutableStateFlow<Map<String, Long>>(emptyMap())
               internal val shieldScanResults = _shieldScanResults.asStateFlow()
+              private val _shieldBatchResults = MutableStateFlow<Map<String, Long>>(emptyMap())
+              internal val shieldBatchResults = _shieldBatchResults.asStateFlow()
+              private val _shieldScanGroup = MutableStateFlow<String?>(null)
+              internal val shieldScanGroup = _shieldScanGroup.asStateFlow()
               private val _shieldScanTotal = MutableStateFlow(0)
               internal val shieldScanTotal = _shieldScanTotal.asStateFlow()
               private val _shieldScanPreparing = MutableStateFlow(false)
@@ -420,9 +424,13 @@ jobs:
               private var shieldScanRequestId: String? = null
               private var shieldScanPreparingJob: Job? = null
 
-              internal fun startShieldScan(allGroups: Boolean) {
+              internal fun startShieldScan(allGroups: Boolean) =
+                  startShieldGroupScan(if (allGroups) "" else uiState.value.selectedGroupId)
+
+              internal fun startShieldGroupScan(group: String) {
                   if (uiState.value.isTesting || _shieldScanPreparing.value) return
-                  val group = if (allGroups) "" else uiState.value.selectedGroupId
+                  if (group.isNotEmpty() && uiState.value.groups.none { it.id == group }) return
+                  _shieldScanGroup.value = group
                   _shieldScanPreparing.value = true
                   shieldScanPreparingJob = viewModelScope.launch {
                       try {
@@ -433,7 +441,6 @@ jobs:
                               return@launch
                           }
                           if (uiState.value.isTesting) return@launch
-                          if (allGroups) subscriptionIdChanged("")
                           testAllRealPing(false, group, list)
                       } catch (cancelled: CancellationException) {
                           throw cancelled
@@ -455,7 +462,8 @@ jobs:
           s = replace_once(s, '        val groupId = uiState.value.selectedGroupId\n        val servers = currentServers()', '        val groupId = shieldGroup ?: uiState.value.selectedGroupId\n        val servers = shieldServers ?: currentServers()')
           s = replace_once(s, '        val request = testRequests.beginBulk(groupId)', '''        val request = testRequests.beginBulk(groupId)
                   if (shieldServers != null) {
-                      _shieldScanResults.value = emptyMap()
+                      _shieldScanResults.update { it - serverGuids.toSet() }
+                      _shieldBatchResults.value = emptyMap()
                       _shieldScanTotal.value = serverGuids.size
                       shieldScanRequestId = request.id
                   } else {
@@ -464,10 +472,18 @@ jobs:
           s = replace_once(s, 'serverGuids = if (uiState.value.searchQuery.isNotEmpty()) serverGuids else emptyList(),', 'serverGuids = if (shieldServers != null || uiState.value.searchQuery.isNotEmpty()) serverGuids else emptyList(),')
           s = replace_once(s, '                queueTestResult(event.result, request)', '''                if (shieldScanRequestId == event.requestId) {
                               _shieldScanResults.update { it + (event.result.guid to event.result.delayMillis) }
+                              _shieldBatchResults.update { it + (event.result.guid to event.result.delayMillis) }
                           }
                           queueTestResult(event.result, request)''')
           s = replace_once(s, '        testRequests.cancelBulk()\n        testRequests.invalidateCurrent()', '        shieldScanRequestId = null\n        testRequests.cancelBulk()\n        testRequests.invalidateCurrent()')
           s = replace_once(s, '        if (testRequests.completeBulk(requestId) == null) return\n        resetTestStatus()', '        if (testRequests.completeBulk(requestId) == null) return\n        if (shieldScanRequestId == requestId) shieldScanRequestId = null\n        resetTestStatus()')
+          s = replace_once(s, '            MainServiceEvent.SubUpdateFinish -> {\n                setupGroupTab(forceRefresh = true)', '''            MainServiceEvent.SubUpdateFinish -> {
+                          if (shieldScanRequestId != null) cancelAllPing()
+                          _shieldScanResults.value = emptyMap()
+                          _shieldBatchResults.value = emptyMap()
+                          _shieldScanTotal.value = 0
+                          _shieldScanGroup.value = null
+                          setupGroupTab(forceRefresh = true)''')
           vm.write_text(s)
           # Record the moment the real Android VPN interface is established.
           service = root / 'src/main/java/com/v2ray/ang/service/CoreVpnService.kt'
@@ -527,8 +543,8 @@ jobs:
           manifest.write_text(s.replace('android:icon="@mipmap/ic_launcher"', 'android:icon="@drawable/shield_legacy"'))
           gradle = root / 'build.gradle.kts'
           s = gradle.read_text()
-          s = re.sub(r'versionCode = 766\b', 'versionCode = 782', s)
-          s = s.replace('versionName = "2.4.6"', 'versionName = "6.0.2-beta.1"')
+          s = re.sub(r'versionCode = 766\b', 'versionCode = 783', s)
+          s = s.replace('versionName = "2.4.6"', 'versionName = "6.0.3-beta.1"')
           s = replace_once(s, 'dependencies {', 'dependencies {\n    implementation("org.yaml:snakeyaml:2.7")\n    implementation("com.journeyapps:zxing-android-embedded:4.3.0")')
           gradle.write_text(s)
           PY
@@ -552,13 +568,13 @@ jobs:
           "$tools/apksigner" verify --verbose output/PixelShieldVPN.apk
           "$tools/aapt" dump badging output/PixelShieldVPN.apk | sed -n '1p'
           "$tools/aapt" dump badging output/PixelShieldVPN.apk | grep -q "name='app.pixelshield.vpn.fdroid'"
-          "$tools/aapt" dump badging output/PixelShieldVPN.apk | grep -q "versionName='6.0.2-beta.1'"
+          "$tools/aapt" dump badging output/PixelShieldVPN.apk | grep -q "versionName='6.0.3-beta.1'"
           "$tools/aapt" dump xmltree output/PixelShieldVPN.apk AndroidManifest.xml > /tmp/shield-manifest.txt
           grep -q 'com.journeyapps.barcodescanner.CaptureActivity' /tmp/shield-manifest.txt
           grep -q 'android.permission.CAMERA' /tmp/shield-manifest.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: PixelShieldVPN-v6.0.2-beta
+          name: PixelShieldVPN-v6.0.3-beta
           path: output/
           if-no-files-found: error
       - name: Collect and verify ARM64 edition
@@ -572,7 +588,7 @@ jobs:
           sha256sum output-arm64/PixelShieldVPN-arm64.apk > output-arm64/SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: PixelShieldVPN-v6.0.2-beta-arm64
+          name: PixelShieldVPN-v6.0.3-beta-arm64
           path: output-arm64/
           if-no-files-found: error
       - name: Archive modified upstream source
@@ -580,5 +596,5 @@ jobs:
           tar --exclude=.git --exclude=build --exclude=.gradle -czf PixelShield-source.tar.gz upstream
       - uses: actions/upload-artifact@v4
         with:
-          name: PixelShield-source-v6.0.2-beta
+          name: PixelShield-source-v6.0.3-beta
           path: PixelShield-source.tar.gz
