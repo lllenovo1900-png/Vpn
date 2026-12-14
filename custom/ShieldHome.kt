@@ -142,7 +142,21 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
     val scanBusy = state.isTesting || batchBusy
     var serverFilter by rememberSaveable { mutableStateOf(ShieldServerFilter.ALL) }
     var serverSearch by rememberSaveable { mutableStateOf("") }
-    val groupNames = remember(state.groups) { state.groups.associate { it.id to it.remarks } }
+    var nameRevision by remember { mutableIntStateOf(0) }
+    var renameGroup by rememberSaveable { mutableStateOf<String?>(null) }
+    var renameText by rememberSaveable { mutableStateOf("") }
+    val groupNames = remember(state.groups, nameRevision) {
+        state.groups.associate { group ->
+            group.id to (if (group.id.isEmpty()) "Все подписки" else
+                prefs.getString("subscription_alias_" + group.id, null)?.takeIf { it.isNotBlank() }
+                    ?: group.remarks.ifBlank { "Подписка" })
+        }
+    }
+    fun openRename(id: String) {
+        if (id.isEmpty()) return
+        renameText = groupNames[id].orEmpty()
+        renameGroup = id
+    }
     val groupedProfiles = remember(allProfiles) {
         allProfiles.groupBy { it.profile.subscriptionId.ifEmpty { com.v2ray.ang.AppConfig.DEFAULT_SUBSCRIPTION_ID } }
     }
@@ -408,7 +422,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
         lastProbe?.takeIf { lastProbeAt > 0L && SystemClock.elapsedRealtime() - lastProbeAt <= 360_000L })
     if (doctorOpen) {
         val report = listOf(
-            "Pixel Shield 6.0.3 beta",
+            "Pixel Shield 6.0.4 beta",
             "Android API: " + Build.VERSION.SDK_INT,
             "Ядро: Xray",
             "Состояние: " + health.label,
@@ -553,6 +567,35 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
         }
         return
     }
+    renameGroup?.let { id ->
+        AlertDialog(onDismissRequest = { renameGroup = null },
+            title = { Text("Название подписки") },
+            text = {
+                Column {
+                    OutlinedTextField(value = renameText, onValueChange = { renameText = it.take(80) },
+                        singleLine = true, label = { Text("Своё название") }, modifier = Modifier.fillMaxWidth())
+                    Text("Меняется только название в Pixel Shield. Ссылка, серверы и HWID остаются прежними.",
+                        fontSize = 12.sp, color = colors.onSurfaceVariant)
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = renameText.isNotBlank(), onClick = {
+                    prefs.edit().putString("subscription_alias_" + id, renameText.trim()).apply()
+                    nameRevision++
+                    renameGroup = null
+                }) { Text("Сохранить") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = {
+                        prefs.edit().remove("subscription_alias_" + id).apply()
+                        nameRevision++
+                        renameGroup = null
+                    }) { Text("Сбросить") }
+                    TextButton(onClick = { renameGroup = null }) { Text("Отмена") }
+                }
+            })
+    }
     if (servers && !advancedServers && !groupDetails) {
         Scaffold(containerColor = colors.background) { padding ->
             LazyColumn(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
@@ -573,7 +616,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                 }
                 items(state.groups, key = { "group:" + it.id }) { group ->
                     val members = if (group.id.isEmpty()) allProfiles else groupedProfiles[group.id].orEmpty()
-                    ShieldSubscriptionRow(group.id, if (group.id.isEmpty()) "Все подписки" else group.remarks.ifBlank { "Подписка" },
+                    ShieldSubscriptionRow(group.id, groupNames[group.id].orEmpty().ifBlank { "Подписка" },
                         members.map { scanResults[it.guid] }, scanBusy, batchBusy && scanGroup == group.id,
                         selected = chosen?.let { group.id.isNotEmpty() && (it.profile.subscriptionId.ifEmpty { com.v2ray.ang.AppConfig.DEFAULT_SUBSCRIPTION_ID }) == group.id } == true,
                         onOpen = { openGroup(group.id) }, onScan = { scanGroupNow(group.id) })
@@ -606,6 +649,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                     TextButton(onClick = { groupDetails = false }) { Text("‹  Подписки") }
                     Text(if (activeGroup.isEmpty()) "Все подписки" else groupNames[activeGroup].orEmpty().ifBlank { "Подписка" }, fontSize = 28.sp, fontWeight = FontWeight.Bold)
                     Text("${profiles.size} профилей", color = colors.onSurfaceVariant)
+                    if (activeGroup.isNotEmpty()) TextButton(onClick = { openRename(activeGroup) }) { Text("Переименовать подписку") }
                 }
                 item {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -714,7 +758,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                 }
                 Column(Modifier.padding(start = 12.dp).weight(1f)) {
                     Text("Pixel Shield", fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                    Text("Личный VPN  ·  6.0.3 beta", color = colors.onSurfaceVariant, fontSize = 13.sp)
+                    Text("Личный VPN  ·  6.0.4 beta", color = colors.onSurfaceVariant, fontSize = 13.sp)
                 }
                 TextButton(onClick = { appearance = true }) { Text("◐", fontSize = 25.sp) }
             }
@@ -777,7 +821,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
             Spacer(Modifier.height(6.dp))
             state.groups.filter { it.id.isNotEmpty() }.forEach { group ->
                 val members = groupedProfiles[group.id].orEmpty()
-                ShieldSubscriptionRow(group.id, group.remarks.ifBlank { "Подписка" },
+                ShieldSubscriptionRow(group.id, groupNames[group.id].orEmpty().ifBlank { "Подписка" },
                     members.map { scanResults[it.guid] }, scanBusy, batchBusy && scanGroup == group.id,
                     selected = chosen?.let { (it.profile.subscriptionId.ifEmpty { com.v2ray.ang.AppConfig.DEFAULT_SUBSCRIPTION_ID }) == group.id } == true,
                     onOpen = { openGroup(group.id) }, onScan = { scanGroupNow(group.id) })
@@ -947,7 +991,7 @@ private fun ShieldScanPanel(busy: Boolean, preparing: Boolean, total: Int, resul
         Column(Modifier.padding(16.dp)) {
             Text("Проверка профилей", fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
             if (scopeName != null) Text("Последняя группа: " + scopeName.ifBlank { "Все подписки" }, color = colors.onSurfaceVariant, fontSize = 12.sp)
-            Text("Реальный тест Xray через каждый профиль, не только TCP-пинг.", color = colors.onSurfaceVariant, fontSize = 12.sp)
+            Text("Реальный тест Xray через каждый профиль. Неудачный сетевой тест повторяется один раз.", color = colors.onSurfaceVariant, fontSize = 12.sp)
             Spacer(Modifier.height(8.dp))
             Text(if (preparing) "Подготовка списка…" else if (total > 0) "Последний тест: ${results.size} / $total · рабочие $ok · ошибки $fail" else "Ещё не проверено",
                 fontSize = 13.sp, color = colors.onSurface)
