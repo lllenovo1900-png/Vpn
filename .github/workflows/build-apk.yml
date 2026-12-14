@@ -303,6 +303,15 @@ jobs:
           s = updater.read_text()
           s = replace_once(s, '                when {\n                    result.successCount +', '                when {\n                    result.failureReason != null && result.successCount == 0 -> toast(result.failureReason)\n                    result.successCount +')
           updater.write_text(s)
+          # Explain app-specific encrypted imports without exposing the private link.
+          s = vm.read_text()
+          anchor = '                    val normalized = com.v2ray.ang.handler.ShieldImport.normalize(configText)'
+          s = replace_once(s, anchor, anchor + '''
+                              if (normalized.startsWith("happ://crypt", ignoreCase = true)) {
+                                  toast("Зашифрованная подписка Happ: запросите у провайдера обычную HTTPS-ссылку или VLESS.")
+                                  return@withContext
+                              }''')
+          vm.write_text(s)
           # Scanner: keep UI and Activity result on the main thread; avoid
           # SurfaceView/transparent overlay incompatibilities and stale camera binds.
           scanner = root / 'src/main/java/com/v2ray/ang/ui/mobile/ScannerActivity.kt'
@@ -360,14 +369,27 @@ jobs:
           </vector>''')
           write('drawable-v26/shield_legacy.xml', '''<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android"><background android:drawable="@drawable/shield_background"/><foreground android:drawable="@drawable/shield_foreground"/></adaptive-icon>''')
           write('drawable-v33/shield_legacy.xml', '''<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android"><background android:drawable="@drawable/shield_background"/><foreground android:drawable="@drawable/shield_foreground"/><monochrome android:drawable="@drawable/shield_monochrome"/></adaptive-icon>''')
+          # Use the generated three-color art in the launcher and in-app.
+          import base64, hashlib
+          logo = base64.b64decode(Path('custom/shield-logo.webp.b64').read_text())
+          assert hashlib.sha256(logo).hexdigest() == '97fd0fc66827f7e169e4fb135c4ed6d1ef899c1bb27dc551016f657c7958c5ff'
+          logo_file = res / 'drawable-nodpi/shield_logo.webp'
+          logo_file.parent.mkdir(parents=True, exist_ok=True)
+          logo_file.write_bytes(logo)
+          write('drawable/shield_foreground.xml', '<inset xmlns:android="http://schemas.android.com/apk/res/android" android:drawable="@drawable/shield_logo" android:inset="20%"/>')
+          write('drawable/shield_background.xml', '<shape xmlns:android="http://schemas.android.com/apk/res/android"><solid android:color="#FFF8FC"/></shape>')
+          write('drawable/shield_legacy.xml', '''<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+              <item><shape android:shape="oval"><solid android:color="#FFF8FC"/></shape></item>
+              <item android:left="6dp" android:top="6dp" android:right="6dp" android:bottom="6dp" android:drawable="@drawable/shield_logo"/>
+          </layer-list>''')
           manifest = root / 'src/main/AndroidManifest.xml'
           s = manifest.read_text()
           assert 'android:icon="@mipmap/ic_launcher"' in s
           manifest.write_text(s.replace('android:icon="@mipmap/ic_launcher"', 'android:icon="@drawable/shield_legacy"'))
           gradle = root / 'build.gradle.kts'
           s = gradle.read_text()
-          s = re.sub(r'versionCode = 766\b', 'versionCode = 773', s)
-          s = s.replace('versionName = "2.4.6"', 'versionName = "5.3.0"')
+          s = re.sub(r'versionCode = 766\b', 'versionCode = 774', s)
+          s = s.replace('versionName = "2.4.6"', 'versionName = "5.4.0"')
           s = replace_once(s, 'dependencies {', 'dependencies {\n    implementation("org.yaml:snakeyaml:2.7")')
           gradle.write_text(s)
           PY
@@ -391,10 +413,10 @@ jobs:
           "$tools/apksigner" verify --verbose output/PixelShieldVPN.apk
           "$tools/aapt" dump badging output/PixelShieldVPN.apk | sed -n '1p'
           "$tools/aapt" dump badging output/PixelShieldVPN.apk | grep -q "name='app.pixelshield.vpn.fdroid'"
-          "$tools/aapt" dump badging output/PixelShieldVPN.apk | grep -q "versionName='5.3.0'"
+          "$tools/aapt" dump badging output/PixelShieldVPN.apk | grep -q "versionName='5.4.0'"
       - uses: actions/upload-artifact@v4
         with:
-          name: PixelShieldVPN-v5.3
+          name: PixelShieldVPN-v5.4
           path: output/
           if-no-files-found: error
       - name: Archive modified upstream source
@@ -402,5 +424,5 @@ jobs:
           tar --exclude=.git --exclude=build --exclude=.gradle -czf PixelShield-source.tar.gz upstream
       - uses: actions/upload-artifact@v4
         with:
-          name: PixelShield-source-v5.3
+          name: PixelShield-source-v5.4
           path: PixelShield-source.tar.gz
