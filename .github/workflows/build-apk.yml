@@ -237,17 +237,19 @@ jobs:
           # Opt-in app-scoped device identity, sent only to the same HTTPS origin.
           sub = root / 'src/main/java/com/v2ray/ang/dto/entities/SubscriptionItem.kt'
           s = sub.read_text()
-          s = replace_once(s, '    var usageInfo: SubscriptionUsageInfo? = null,', '    var usageInfo: SubscriptionUsageInfo? = null,\n    var shieldDeviceId: String? = null,')
+          s = replace_once(s, '    var usageInfo: SubscriptionUsageInfo? = null,', '    var usageInfo: SubscriptionUsageInfo? = null,\n    var shieldDeviceId: String? = null,\n    var shieldAllowRedirect: Boolean = false,')
           sub.write_text(s)
           request = root / 'src/main/java/com/v2ray/ang/dto/UrlContentRequest.kt'
           s = request.read_text()
-          s = replace_once(s, '    val requestHeaders: String? = null', '    val requestHeaders: String? = null,\n    val shieldDeviceHeaders: Map<String, String> = emptyMap()')
+          s = replace_once(s, '    val requestHeaders: String? = null', '    val requestHeaders: String? = null,\n    val shieldDeviceHeaders: Map<String, String> = emptyMap(),\n    val shieldAllowRedirect: Boolean = false,\n    val shieldRequestTrace: ((Boolean, Boolean, Int) -> Unit)? = null')
           request.write_text(s)
           s = http.read_text()
-          s = replace_once(s, '            client.newCall(requestBuilder.build()).execute().use { response ->\n                when {', '''            if (sameOrigin && targetUrl.isHttps) {
+          s = replace_once(s, '            client.newCall(requestBuilder.build()).execute().use { response ->\n                when {', '''            if (com.v2ray.ang.handler.ShieldSubscriptionPolicy.maySend(targetUrl.isHttps, sameOrigin, request.shieldAllowRedirect)) {
                           for ((key, value) in request.shieldDeviceHeaders) requestBuilder.header(key, value)
                       }
                       client.newCall(requestBuilder.build()).execute().use { response ->
+                          if (!response.isRedirect) request.shieldRequestTrace?.invoke(
+                              !response.request.header("X-HWID").isNullOrBlank(), !sameOrigin, response.code)
                           when {''')
           s = replace_once(s, '                        throw IOException("Request failed with status code ', '                        onResponseHeaders?.invoke(response.headers)\n                        throw IOException("Request failed with status code ')
           http.write_text(s)
@@ -261,25 +263,38 @@ jobs:
                       val deviceHeaders = ShieldSubscriptionPolicy.headers(
                           it.subscription.shieldDeviceId, android.os.Build.VERSION.RELEASE, android.os.Build.MODEL
                       )
-                      var denial: String? = null''')
+                      var denial: String? = null
+                      var hwidSent = false
+                      var redirected = false
+                      var responseCode: Int? = null
+                      val trace: (Boolean, Boolean, Int) -> Unit = { sent, redirectedToOtherOrigin, code ->
+                          hwidSent = sent
+                          redirected = redirectedToOtherOrigin
+                          responseCode = code
+                      }''')
           s = replace_once(s, '            val captureUsageInfo: (Headers) -> Unit = { headers ->', '''            val captureUsageInfo: (Headers) -> Unit = { headers ->
-                          denial = ShieldSubscriptionPolicy.reason(headers["x-hwid-not-supported"], headers["x-hwid-max-devices-reached"])''')
+                          denial = ShieldSubscriptionPolicy.reason(headers["x-hwid-not-supported"],
+                              headers["x-hwid-max-devices-reached"]?.takeIf { it.equals("true", true) || it == "1" }
+                                  ?: headers["x-hwid-limit"], hwidSent, redirected, it.subscription.shieldDeviceId != null)''')
           assert s.count('requestHeaders = requestHeaders') == 2
-          s = s.replace('requestHeaders = requestHeaders', 'shieldDeviceHeaders = deviceHeaders,\n                        requestHeaders = requestHeaders')
+          s = s.replace('requestHeaders = requestHeaders', 'shieldDeviceHeaders = deviceHeaders,\n                        shieldAllowRedirect = it.subscription.shieldAllowRedirect,\n                        shieldRequestTrace = trace,\n                        requestHeaders = requestHeaders')
           s = replace_once(s, '            if (configText.isEmpty()) {\n                configText = try', '            if (configText.isEmpty() && denial == null) {\n                configText = try')
           s = replace_once(s, '            val count = parseConfigViaSub(configText, it.guid, false)', '''            val count = parseConfigViaSub(configText, it.guid, false)''')
           anchor = '            if (configText.isEmpty()) {\n                return SubscriptionUpdateResult(failureCount = 1)\n            }'
           s = replace_once(s, anchor, '''            val refusal = denial ?: ShieldSubscriptionPolicy.bodyReason(configText)
                           ?: ShieldSubscriptionPolicy.bodyReason(Utils.decode(configText).orEmpty())
                       if (refusal != null) return SubscriptionUpdateResult(failureCount = 1, failureReason = refusal)
+                      if (configText.isEmpty() && responseCode != null) return SubscriptionUpdateResult(
+                          failureCount = 1, failureReason = "Ответ провайдера HTTP $responseCode. HWID: " +
+                              if (hwidSent) "отправлен." else "не отправлен.")
           ''' + anchor)
           s = replace_once(s, '            // Apply filter\n            if (subItem', '            if (ShieldSubscriptionPolicy.placeholder(config.remarks) != null) return null\n            // Apply filter\n            if (subItem')
           configs.write_text(s)
           s = vm.read_text()
-          s = replace_once(s, '    private fun importBatchConfig(configText: String) {', '''    internal fun importShieldSubscription(configText: String, shareDevice: Boolean) {
-                  importBatchConfig(configText, shareDevice)
+          s = replace_once(s, '    private fun importBatchConfig(configText: String) {', '''    internal fun importShieldSubscription(configText: String, shareDevice: Boolean, allowRedirect: Boolean) {
+                  importBatchConfig(configText, shareDevice, allowRedirect)
               }
-              private fun importBatchConfig(configText: String, shareDevice: Boolean? = null) {''')
+              private fun importBatchConfig(configText: String, shareDevice: Boolean? = null, allowRedirect: Boolean = false) {''')
           anchor = '                        val update = AngConfigManager.updateConfigViaSub(subscription)'
           s = replace_once(s, anchor, '''                                  if (shareDevice != null) {
                                               if (shareDevice && !normalized.startsWith("https://", ignoreCase = true)) {
@@ -289,10 +304,11 @@ jobs:
                                               val id = if (shareDevice) android.provider.Settings.Secure.getString(
                                                   app.contentResolver, android.provider.Settings.Secure.ANDROID_ID
                                               ) else null
-                                              if (shareDevice && id.isNullOrBlank()) {
+                                              if (shareDevice && com.v2ray.ang.handler.ShieldSubscriptionPolicy.headers(id, "", "").isEmpty()) {
                                                   toast("Не удалось получить ID устройства")
                                                   return@withContext
                                               }
+                                              subscription.subscription.shieldAllowRedirect = shareDevice && allowRedirect
                                               subscription.subscription.shieldDeviceId = id
                                               MmkvManager.encodeSubscription(subscription.guid, subscription.subscription)
                                           }
@@ -388,8 +404,8 @@ jobs:
           manifest.write_text(s.replace('android:icon="@mipmap/ic_launcher"', 'android:icon="@drawable/shield_legacy"'))
           gradle = root / 'build.gradle.kts'
           s = gradle.read_text()
-          s = re.sub(r'versionCode = 766\b', 'versionCode = 774', s)
-          s = s.replace('versionName = "2.4.6"', 'versionName = "5.4.0"')
+          s = re.sub(r'versionCode = 766\b', 'versionCode = 775', s)
+          s = s.replace('versionName = "2.4.6"', 'versionName = "5.5.0"')
           s = replace_once(s, 'dependencies {', 'dependencies {\n    implementation("org.yaml:snakeyaml:2.7")')
           gradle.write_text(s)
           PY
@@ -413,10 +429,10 @@ jobs:
           "$tools/apksigner" verify --verbose output/PixelShieldVPN.apk
           "$tools/aapt" dump badging output/PixelShieldVPN.apk | sed -n '1p'
           "$tools/aapt" dump badging output/PixelShieldVPN.apk | grep -q "name='app.pixelshield.vpn.fdroid'"
-          "$tools/aapt" dump badging output/PixelShieldVPN.apk | grep -q "versionName='5.4.0'"
+          "$tools/aapt" dump badging output/PixelShieldVPN.apk | grep -q "versionName='5.5.0'"
       - uses: actions/upload-artifact@v4
         with:
-          name: PixelShieldVPN-v5.4
+          name: PixelShieldVPN-v5.5
           path: output/
           if-no-files-found: error
       - name: Archive modified upstream source
@@ -424,5 +440,5 @@ jobs:
           tar --exclude=.git --exclude=build --exclude=.gradle -czf PixelShield-source.tar.gz upstream
       - uses: actions/upload-artifact@v4
         with:
-          name: PixelShield-source-v5.4
+          name: PixelShield-source-v5.5
           path: PixelShield-source.tar.gz
