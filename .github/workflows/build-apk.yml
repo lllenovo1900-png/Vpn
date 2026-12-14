@@ -280,7 +280,7 @@ jobs:
                   importBatchConfig(configText, shareDevice)
               }
               private fun importBatchConfig(configText: String, shareDevice: Boolean? = null) {''')
-          anchor = '                                  val update = AngConfigManager.updateConfigViaSub(subscription)'
+          anchor = '                        val update = AngConfigManager.updateConfigViaSub(subscription)'
           s = replace_once(s, anchor, '''                                  if (shareDevice != null) {
                                               if (shareDevice && !normalized.startsWith("https://", ignoreCase = true)) {
                                                   toast("HWID передаётся только по HTTPS")
@@ -297,12 +297,33 @@ jobs:
                                               MmkvManager.encodeSubscription(subscription.guid, subscription.subscription)
                                           }
           ''' + anchor)
-          s = replace_once(s, '                                      update.skipCount > 0 -> toast("Подписка сохранена, но отключена в настройках")', '                                      update.failureReason != null -> toast(update.failureReason)\n                                      update.skipCount > 0 -> toast("Подписка сохранена, но отключена в настройках")')
+          s = replace_once(s, '                            update.skipCount > 0 -> toast("Подписка сохранена, но отключена в настройках")', '                                      update.failureReason != null -> toast(update.failureReason)\n                                      update.skipCount > 0 -> toast("Подписка сохранена, но отключена в настройках")')
           vm.write_text(s)
           updater = root / 'src/main/java/com/v2ray/ang/vm/SubscriptionUpdateViewModel.kt'
           s = updater.read_text()
           s = replace_once(s, '                when {\n                    result.successCount +', '                when {\n                    result.failureReason != null && result.successCount == 0 -> toast(result.failureReason)\n                    result.successCount +')
           updater.write_text(s)
+          # Scanner: keep UI and Activity result on the main thread; avoid
+          # SurfaceView/transparent overlay incompatibilities and stale camera binds.
+          scanner = root / 'src/main/java/com/v2ray/ang/ui/mobile/ScannerActivity.kt'
+          s = scanner.read_text()
+          s = replace_once(s, 'private val qrReader = MultiFormatReader()\n\n', '')
+          s = replace_once(s, '        val analysisExecutor = Executors.newSingleThreadExecutor()', '''        val analysisExecutor = Executors.newSingleThreadExecutor()
+                  val disposed = AtomicBoolean(false)
+                  val mainExecutor = ContextCompat.getMainExecutor(context)''')
+          s = replace_once(s, '                    processImageProxy(imageProxy, foundResult, onScanResult)', '''                    processImageProxy(imageProxy, foundResult) { text ->
+                                  mainExecutor.execute { if (!disposed.get()) onScanResult(text) }
+                              }''')
+          s = replace_once(s, '                    cameraProvider = cameraProviderFuture.get()', '                    if (disposed.get()) return@addListener\n                    cameraProvider = cameraProviderFuture.get()')
+          s = replace_once(s, '                    LogUtil.e(AppConfig.TAG, "CameraX bind failed", e)', '''                    LogUtil.e(AppConfig.TAG, "CameraX bind failed", e)
+                              if (!disposed.get()) android.widget.Toast.makeText(context,
+                                  "Камера недоступна. Проверьте разрешение или выберите QR из галереи.",
+                                  android.widget.Toast.LENGTH_LONG).show()''')
+          s = replace_once(s, '        onDispose {\n            cameraProvider?.unbindAll()', '        onDispose {\n            disposed.set(true)\n            cameraProvider?.unbindAll()')
+          s = replace_once(s, 'implementationMode = ImplementationMode.EXTERNAL', 'implementationMode = ImplementationMode.EMBEDDED')
+          s = replace_once(s, '        val result = qrReader.decode(binaryBitmap, hints)', '        val result = MultiFormatReader().decode(binaryBitmap, hints)')
+          s = replace_once(s, "            drawRect(color = Color(0x80000000))\n            drawRect(\n                color = Color.Transparent,\n                topLeft = Offset(left, top),\n                size = Size(boxSizePx, boxSizePx),\n                blendMode = BlendMode.Clear\n            )", "            val shade = Color(0x80000000)\n            val x = left.coerceAtLeast(0f)\n            val y = top.coerceAtLeast(0f)\n            val right = (left + boxSizePx).coerceIn(0f, canvasWidth)\n            val bottom = (top + boxSizePx).coerceIn(0f, canvasHeight)\n            drawRect(shade, size = Size(canvasWidth, y))\n            drawRect(shade, topLeft = Offset(0f, bottom), size = Size(canvasWidth, canvasHeight - bottom))\n            drawRect(shade, topLeft = Offset(0f, y), size = Size(x, bottom - y))\n            drawRect(shade, topLeft = Offset(right, y), size = Size(canvasWidth - right, bottom - y))")
+          scanner.write_text(s)
           # Record the moment the real Android VPN interface is established.
           service = root / 'src/main/java/com/v2ray/ang/service/CoreVpnService.kt'
           s = service.read_text()
