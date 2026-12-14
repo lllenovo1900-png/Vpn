@@ -78,6 +78,51 @@ jobs:
           s = p.read_text()
           assert 'applicationId = "com.v2ray.ang"' in s
           p.write_text(s.replace('applicationId = "com.v2ray.ang"', 'applicationId = "app.pixelshield.vpn"'))
+          # Record the moment the real Android VPN interface is established.
+          service = root / 'src/main/java/com/v2ray/ang/service/CoreVpnService.kt'
+          s = service.read_text()
+          start = '            isRunning = true'
+          stop = '        isRunning = false'
+          destroy = '    override fun onDestroy() {'
+          assert s.count(start) == s.count(stop) == s.count(destroy) == 1
+          s = s.replace(start, start + '\n            runCatching { java.io.File(noBackupFilesDir, "shield-vpn-session").writeText(android.os.SystemClock.elapsedRealtime().toString()) }')
+          clear = '        runCatching { java.io.File(noBackupFilesDir, "shield-vpn-session").delete() }'
+          s = s.replace(stop, stop + '\n' + clear)
+          s = s.replace(destroy, destroy + '\n' + clear)
+          service.write_text(s)
+
+          # An original shield mark, with adaptive and themed Android icons.
+          res = root / 'src/main/res'
+          def write(name, data):
+              f = res / name
+              f.parent.mkdir(parents=True, exist_ok=True)
+              f.write_text(data)
+          write('drawable/shield_brand.xml', '''<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="48dp" android:height="48dp" android:viewportWidth="48" android:viewportHeight="48">
+              <path android:fillColor="#FFFFFFFF" android:pathData="M24,4 L40,10 L40,23 C40,33 33,41 24,45 C15,41 8,33 8,23 L8,10 Z"/>
+              <path android:fillColor="#00000000" android:strokeColor="#FF15251B" android:strokeWidth="3.5" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M16,24 L22,30 L33,18"/>
+          </vector>''')
+          # Cutout-style monochrome check via even-odd fill.
+          mark = '''<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+              <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd" android:pathData="M54,28 L75,36 L75,53 C75,68 66,77 54,83 C42,77 33,68 33,53 L33,36 Z M43,54 L40,57 L51,68 L69,49 L66,46 L51,61 Z"/>
+          </vector>'''
+          write('drawable/shield_foreground.xml', mark)
+          write('drawable/shield_monochrome.xml', mark)
+          write('drawable/shield_background.xml', '''<shape xmlns:android="http://schemas.android.com/apk/res/android"><solid android:color="#24583E"/></shape>''')
+          write('drawable/shield_legacy.xml', '''<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="48dp" android:height="48dp" android:viewportWidth="108" android:viewportHeight="108">
+              <path android:fillColor="#FF24583E" android:pathData="M54,4 A50,50 0,1 0,54 104 A50,50 0,1 0,54 4 Z"/>
+              <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd" android:pathData="M54,28 L75,36 L75,53 C75,68 66,77 54,83 C42,77 33,68 33,53 L33,36 Z M43,54 L40,57 L51,68 L69,49 L66,46 L51,61 Z"/>
+          </vector>''')
+          write('drawable-v26/shield_legacy.xml', '''<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android"><background android:drawable="@drawable/shield_background"/><foreground android:drawable="@drawable/shield_foreground"/></adaptive-icon>''')
+          write('drawable-v33/shield_legacy.xml', '''<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android"><background android:drawable="@drawable/shield_background"/><foreground android:drawable="@drawable/shield_foreground"/><monochrome android:drawable="@drawable/shield_monochrome"/></adaptive-icon>''')
+          manifest = root / 'src/main/AndroidManifest.xml'
+          s = manifest.read_text()
+          assert 'android:icon="@mipmap/ic_launcher"' in s
+          manifest.write_text(s.replace('android:icon="@mipmap/ic_launcher"', 'android:icon="@drawable/shield_legacy"'))
+          gradle = root / 'build.gradle.kts'
+          s = gradle.read_text()
+          s = re.sub(r'versionCode = 766\b', 'versionCode = 767', s)
+          s = s.replace('versionName = "2.4.6"', 'versionName = "2.0.0"')
+          gradle.write_text(s)
           PY
       - name: Build signed debug APK
         working-directory: upstream/V2rayNG
@@ -94,7 +139,7 @@ jobs:
           sha256sum output/PixelShieldVPN.apk > output/SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: PixelShieldVPN
+          name: PixelShieldVPN-v2
           path: output/
           if-no-files-found: error
       - name: Archive modified upstream source
@@ -102,5 +147,5 @@ jobs:
           tar --exclude=.git --exclude=build --exclude=.gradle -czf PixelShield-source.tar.gz upstream
       - uses: actions/upload-artifact@v4
         with:
-          name: PixelShield-source
+          name: PixelShield-source-v2
           path: PixelShield-source.tar.gz
