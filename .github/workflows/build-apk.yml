@@ -63,6 +63,9 @@ jobs:
           cp custom/ShieldPolicy.kt upstream/V2rayNG/app/src/main/java/com/v2ray/ang/ui/mobile/main/
           mkdir -p upstream/V2rayNG/app/src/test/java/com/v2ray/ang/ui/mobile/main/
           cp custom/ShieldPolicyTest.kt upstream/V2rayNG/app/src/test/java/com/v2ray/ang/ui/mobile/main/
+          cp custom/ShieldImport.kt upstream/V2rayNG/app/src/main/java/com/v2ray/ang/handler/
+          mkdir -p upstream/V2rayNG/app/src/test/java/com/v2ray/ang/handler/
+          cp custom/ShieldImportTest.kt upstream/V2rayNG/app/src/test/java/com/v2ray/ang/handler/
           python3 - <<'PY'
           from pathlib import Path
           import re
@@ -162,11 +165,43 @@ jobs:
           s = s.replace(anchor, 'servers.lines()\n                .map { it.trim().trimStart(\'\\uFEFF\').trim() }\n                .filter { it.isNotEmpty() }\n                .distinct()')
           s = replace_once(s, '            LogUtil.i(AppConfig.TAG, url)', '            // Do not log a subscription URL containing a private token.')
           configs.write_text(s)
+          # Add a bounded local parser for compatible Clash and sing-box nodes.
+          s = configs.read_text()
+          anchor = '    fun importBatchConfig(server: String?, subid: String, append: Boolean): Pair<Int, Int> {'
+          s = replace_once(s, anchor, anchor + '''
+              val converted = ShieldImport.convert(server) ?: ShieldImport.convert(Utils.decode(server))
+              if (converted != null) {
+                  return try { saveShieldConverted(converted, subid, append) to 0 }
+                  catch (_: ProfileStorageException) { 0 to 0 }
+              }''')
+          anchor = '    fun parseConfigViaSub(server: String?, subid: String, append: Boolean): Int {'
+          s = replace_once(s, anchor, '''    private fun saveShieldConverted(converted: ShieldImport.Converted, subid: String, append: Boolean): Int {
+              // Do not partially replace an existing subscription if its nodes cannot
+              // all be translated. Manual append may import the compatible subset.
+              if (!append && converted.rejected > 0) return 0
+              val filter = MmkvManager.decodeSubscription(subid)?.filter?.takeIf { it.isNotBlank() }
+              val regex = filter?.let { runCatching { Regex(it) }.getOrNull() }
+              if (filter != null && regex == null) return 0
+              val profiles = converted.profiles.filter { regex == null || regex.containsMatchIn(it.remarks) }
+              if (profiles.isEmpty()) return 0
+              val parsed = profiles.map { profile ->
+                  profile.subscriptionId = subid
+                  profile.description = generateDescription(profile)
+                  ParsedProfile(profile)
+              }
+              commitProfiles(parsed, subid, append)
+              return parsed.size
+          }
+
+          ''' + anchor + '''
+              val converted = ShieldImport.convert(server) ?: ShieldImport.convert(Utils.decode(server))
+              if (converted != null) return saveShieldConverted(converted, subid, append)''')
+          configs.write_text(s)
           # Single subscription URL: refresh just that subscription, even if it is
           # already registered. Report download failure rather than a false import success.
           s = vm.read_text()
           anchor = '                    val (count, countSub) = importBatchConfigFromText('
-          s = replace_once(s, anchor, '''                    val normalized = configText.trim().trimStart('\\uFEFF').trim()
+          s = replace_once(s, anchor, '''                    val normalized = com.v2ray.ang.handler.ShieldImport.normalize(configText)
                               if (!normalized.contains('\\n') && !normalized.contains('\\r') &&
                                   Utils.isValidSubUrl(normalized)) {
                                   var subscription = MmkvManager.decodeSubscriptions().firstOrNull {
@@ -239,8 +274,9 @@ jobs:
           manifest.write_text(s.replace('android:icon="@mipmap/ic_launcher"', 'android:icon="@drawable/shield_legacy"'))
           gradle = root / 'build.gradle.kts'
           s = gradle.read_text()
-          s = re.sub(r'versionCode = 766\b', 'versionCode = 771', s)
-          s = s.replace('versionName = "2.4.6"', 'versionName = "5.1.0"')
+          s = re.sub(r'versionCode = 766\b', 'versionCode = 772', s)
+          s = s.replace('versionName = "2.4.6"', 'versionName = "5.2.0"')
+          s = replace_once(s, 'dependencies {', 'dependencies {\n    implementation("org.yaml:snakeyaml:2.7")')
           gradle.write_text(s)
           PY
       - name: Build signed debug APK
@@ -248,7 +284,7 @@ jobs:
         run: |
           echo "sdk.dir=$ANDROID_HOME" > local.properties
           chmod +x gradlew
-          ./gradlew :app:testFdroidDebugUnitTest --tests "*ShieldPolicyTest" -PNDK_VERSION="$NDK_VERSION" --no-daemon
+          ./gradlew :app:testFdroidDebugUnitTest --tests "*ShieldPolicyTest" --tests "*ShieldImportTest" -PNDK_VERSION="$NDK_VERSION" --no-daemon
           ./gradlew :app:assembleFdroidDebug -PNDK_VERSION="$NDK_VERSION" --no-daemon
       - name: Collect APK
         run: |
@@ -263,10 +299,10 @@ jobs:
           "$tools/apksigner" verify --verbose output/PixelShieldVPN.apk
           "$tools/aapt" dump badging output/PixelShieldVPN.apk | sed -n '1p'
           "$tools/aapt" dump badging output/PixelShieldVPN.apk | grep -q "name='app.pixelshield.vpn.fdroid'"
-          "$tools/aapt" dump badging output/PixelShieldVPN.apk | grep -q "versionName='5.1.0'"
+          "$tools/aapt" dump badging output/PixelShieldVPN.apk | grep -q "versionName='5.2.0'"
       - uses: actions/upload-artifact@v4
         with:
-          name: PixelShieldVPN-v5.1
+          name: PixelShieldVPN-v5.2
           path: output/
           if-no-files-found: error
       - name: Archive modified upstream source
@@ -274,5 +310,5 @@ jobs:
           tar --exclude=.git --exclude=build --exclude=.gradle -czf PixelShield-source.tar.gz upstream
       - uses: actions/upload-artifact@v4
         with:
-          name: PixelShield-source-v5.1
+          name: PixelShield-source-v5.2
           path: PixelShield-source.tar.gz
