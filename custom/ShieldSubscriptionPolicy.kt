@@ -5,15 +5,24 @@ import java.util.Locale
 
 internal object ShieldSubscriptionPolicy {
     fun headers(id: String?, os: String, model: String): Map<String, String> {
-        if (id.isNullOrBlank()) return emptyMap()
+        if (id == null || !Regex("^[a-zA-Z0-9=-]{10,64}$").matches(id)) return emptyMap()
         fun safe(s: String) = s.filter { it in ' '..'~' }.take(100)
         return mapOf("X-HWID" to id, "X-Device-OS" to "Android",
             "X-Ver-OS" to safe(os), "X-Device-Model" to safe(model))
     }
 
-    fun reason(notSupported: String?, maxReached: String?): String? = when {
+    fun maySend(https: Boolean, sameOrigin: Boolean, allowRedirect: Boolean): Boolean =
+        https && (sameOrigin || allowRedirect)
+
+    fun reason(notSupported: String?, maxReached: String?, sent: Boolean = false,
+               redirected: Boolean = false, enabled: Boolean = false): String? = when {
         maxReached.equals("true", true) || maxReached == "1" -> "Лимит устройств у провайдера исчерпан."
-        notSupported.equals("true", true) || notSupported == "1" -> "Провайдер требует HWID. Включите передачу ID при повторном импорте."
+        notSupported.equals("true", true) || notSupported == "1" -> when {
+            sent -> "HWID отправлен, но провайдер его не принял. Уточните совместимость клиента у провайдера."
+            enabled && redirected -> "HWID не передан на другой адрес HTTPS. При повторном импорте разрешите передачу при перенаправлении, если доверяете провайдеру."
+            enabled -> "HWID включён, но не отправлен. Проверьте настройки подписки."
+            else -> "Провайдер требует HWID. Включите передачу ID при повторном импорте."
+        }
         else -> null
     }
 
