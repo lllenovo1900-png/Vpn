@@ -115,6 +115,8 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
     val power = remember(context) { context.getSystemService(Context.POWER_SERVICE) as PowerManager }
     var handoffs by remember { mutableStateOf(0) }
     var lastProbe by remember { mutableStateOf<Long?>(null) }
+    var lastProbeAt by remember { mutableStateOf(0L) }
+    var doctorOpen by rememberSaveable { mutableStateOf(false) }
     var networkMessage by remember { mutableStateOf("Ожидание сети") }
     var probeNow by remember { mutableStateOf(false) }
     var autoRecovery by remember { mutableStateOf(prefs.getBoolean("recovery", false)) }
@@ -155,6 +157,27 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
             else model.offerShieldScan(text)
         }
     }
+    val configFile = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) galleryScope.launch {
+            val text = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openInputStream(uri)?.use { stream ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buffer = ByteArray(8192)
+                        while (true) {
+                            val count = stream.read(buffer)
+                            if (count < 0) break
+                            require(out.size() + count <= 4_000_000)
+                            out.write(buffer, 0, count)
+                        }
+                        out.toString("UTF-8")
+                    }
+                }.getOrNull()
+            }
+            if (text.isNullOrBlank()) android.widget.Toast.makeText(context, "Файл пуст, недоступен или больше 4 МБ.", android.widget.Toast.LENGTH_LONG).show()
+            else model.offerShieldScan(text)
+        }
+    }
     var shareDevice by remember { mutableStateOf(false) }
     var shareRedirect by remember { mutableStateOf(false) }
     val scannedText by model.shieldScannedText.collectAsStateWithLifecycle()
@@ -187,6 +210,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
         confirmRecovery = false
         recoveryMessage = "Ожидание диагностики"
         lastProbe = null
+        lastProbeAt = 0L
         handoffs = 0
         probeNow = false
     }
@@ -232,7 +256,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                     val current = withContext(Dispatchers.IO) { routeSample(context) }
                     val prior = previous
                     if (prior != null && (prior.networkId != current.networkId || prior.transport != current.transport)) {
-                        if (running) handoffs++
+                        if (running) { handoffs++; lastProbe = null; lastProbeAt = 0L }
                         networkMessage = "Сеть изменилась · туннель не перезапускается"
                     } else {
                         networkMessage = if (current.internet) "Сетевой маршрут доступен" else "Ожидание сетевого маршрута"
@@ -287,13 +311,14 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                 val after = withContext(Dispatchers.IO) { routeSample(context) }
                 if (model.uiState.value.selectedGuid != guid || !model.uiState.value.isRunning ||
                     after.networkId != settled.networkId || after.transport != settled.transport || !after.internet) {
-                    failures = 0; stable = 0; recoveryMessage = "Сеть изменилась во время теста"; continue
+                    failures = 0; stable = 0; lastProbe = null; lastProbeAt = 0L; recoveryMessage = "Сеть изменилась во время теста"; continue
                 }
                 if (result == null) {
                     failures = 0; stable = 0; recoveryMessage = "Нет подтверждённого результата"; continue
                 }
                 val delayMs = result.delayMillis
                 lastProbe = delayMs
+                lastProbeAt = SystemClock.elapsedRealtime()
                 val key = memoryKey(guid, settled.transport)
                 val n = prefs.getInt(key + "_n", 0).coerceIn(0, 1000)
                 val good = prefs.getInt(key + "_g", 0).coerceIn(0, n)
@@ -320,8 +345,9 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
         }
     }
 
-    BackHandler(enabled = appearance || servers || settings) {
-        if (appearance) appearance = false
+    BackHandler(enabled = appearance || servers || settings || doctorOpen) {
+        if (doctorOpen) doctorOpen = false
+        else if (appearance) appearance = false
         else if (advancedServers) advancedServers = false
         else { servers = false; settings = false }
     }
@@ -336,7 +362,37 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
             }) { Text("Перезапуск") } },
             dismissButton = { TextButton(onClick = { confirmRecovery = false }) { Text("Отмена") } })
     }
+    val health = ShieldEngine.health(running, elapsed != null, route?.internet,
+        lastProbe?.takeIf { lastProbeAt > 0L && SystemClock.elapsedRealtime() - lastProbeAt <= 360_000L })
+    if (doctorOpen) {
+        val report = listOf(
+            "Pixel Shield 6.0 beta",
+            "Android API: " + Build.VERSION.SDK_INT,
+            "Ядро: Xray",
+            "Состояние: " + health.label,
+            "Маршрут приложения: " + (route?.transport ?: "неизвестен"),
+            "Android подтверждает интернет: " + (route?.validated?.toString() ?: "нет данных"),
+            "VPN виден приложению: " + (route?.vpn?.toString() ?: "нет данных"),
+            "DNS-серверов: " + (route?.dnsCount?.toString() ?: "нет данных"),
+            "Смена сети: " + handoffs,
+            "Диагностика: " + mode.label
+        ).joinToString("\n")
+        AlertDialog(onDismissRequest = { doctorOpen = false }, title = { Text("Connection Doctor") },
+            text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(report, fontSize = 13.sp)
+                Spacer(Modifier.height(12.dp))
+                Text("Это локальная диагностика, не тест утечек. Отчёт не включает адреса серверов, ссылки, HWID, IP или ключи.", fontSize = 12.sp, color = colors.onSurfaceVariant)
+            } },
+            confirmButton = { TextButton(onClick = {
+                val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                cb.setPrimaryClip(android.content.ClipData.newPlainText("Shield Doctor", report))
+                doctorOpen = false
+            }) { Text("Копировать отчёт") } },
+            dismissButton = { TextButton(onClick = { doctorOpen = false }) { Text("Закрыть") } })
+    }
     if (importOpen) {
+        val normalized = remember(link) { if (link.length <= 4_000_000) com.v2ray.ang.handler.ShieldImport.normalize(link) else "" }
+        val format = remember(normalized) { ShieldEngine.classify(normalized) }
         val closeImport = { importOpen = false; link = ""; reveal = false; shareDevice = false; shareRedirect = false }
         AlertDialog(onDismissRequest = closeImport, title = { Text("Добавить подключение") },
             text = { Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -346,6 +402,11 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                     label = { Text("Личная ссылка / конфигурация") }, minLines = 1, maxLines = 4,
                     visualTransformation = if (reveal) VisualTransformation.None else PasswordVisualTransformation())
                 TextButton(onClick = { reveal = !reveal }) { Text(if (reveal) "Скрыть" else "Показать") }
+                if (link.isNotBlank()) Text(
+                    if (link.length > 4_000_000) "Превышен лимит 4 МБ текста." else "Формат: " + format.label,
+                    color = if (format == ShieldInput.ENCRYPTED || format == ShieldInput.HTTP || link.length > 4_000_000) colors.error else colors.onSurfaceVariant,
+                    fontSize = 13.sp)
+                if (format == ShieldInput.ENCRYPTED) Text("Запросите у провайдера открытый формат подписки; закрытая схема Happ не поддерживается.", fontSize = 12.sp, color = colors.error)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = shareDevice, onCheckedChange = { shareDevice = it })
                     Column(Modifier.weight(1f)) {
@@ -374,17 +435,20 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                     closeImport(); gallery.launch("image/*")
                 }, modifier = Modifier.fillMaxWidth()) { Text("QR-код из галереи") }
                 OutlinedButton(onClick = {
-                    closeImport(); settings = false; servers = true; onAction(MainAction.ImportClipboard)
+                    val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    val value = cb.primaryClip?.let { if (it.itemCount > 0) it.getItemAt(0).text?.toString() else null }
+                    if (!value.isNullOrBlank()) { link = value; reveal = false }
+                    else android.widget.Toast.makeText(context, "В буфере нет текста.", android.widget.Toast.LENGTH_SHORT).show()
                 }, modifier = Modifier.fillMaxWidth()) { Text("Импорт из буфера обмена") }
                 OutlinedButton(onClick = {
-                    closeImport(); settings = false; servers = true; onAction(MainAction.ImportConfigLocal)
+                    closeImport(); configFile.launch("*/*")
                 }, modifier = Modifier.fillMaxWidth()) { Text("Импорт из файла") }
                 TextButton(onClick = { closeImport(); onNavigate(MainDestination.Subscriptions) }) {
                     Text("Настройки подписок / User-Agent")
                 }
                 Text("Поддерживаются форматы Xray, Base64 и совместимые узлы Clash / sing-box. При ручном импорте неподдерживаемые узлы пропускаются. Правила маршрутизации других клиентов не переносятся. Не публикуйте личные ссылки.", fontSize = 12.sp, color = colors.onSurfaceVariant)
             } },
-            confirmButton = { TextButton(enabled = link.isNotBlank(), onClick = {
+            confirmButton = { TextButton(enabled = link.isNotBlank() && link.length <= 4_000_000 && format != ShieldInput.ENCRYPTED, onClick = {
                 val value = link.trim().trimStart('\uFEFF').trim()
                 val consent = shareDevice
                 val redirectConsent = shareDevice && shareRedirect
@@ -403,6 +467,10 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                 TextButton(onClick = { settings = false }) { Text("‹  Главная") }
                 Text("Настройки Shield", fontSize = 30.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(18.dp))
+                ShieldCard("Connection Doctor", health.label, "Отчёт") { doctorOpen = true }
+                Spacer(Modifier.height(10.dp))
+                ShieldCard("Резервная копия", "Сохраните конфигурации в безопасном месте перед обновлением APK. Файл может содержать секреты.", "Открыть") { onNavigate(MainDestination.BackupRestore) }
+                Spacer(Modifier.height(10.dp))
                 ShieldCard("Стиль и цвета", "8 палитр · светлая, тёмная и системная тема", "Выбрать") { appearance = true }
                 Spacer(Modifier.height(10.dp))
                 Text("Shield Balance", fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
@@ -446,12 +514,12 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
     if (servers && !advancedServers) {
         val category = route?.transport ?: "Нет данных"
         val revision = memoryRevision
-        val best = remember(profiles, category, revision) {
-            profiles.mapNotNull { item ->
+        val best = remember(profiles, category, revision, state.selectedGuid) {
+            profiles.filter { it.guid != state.selectedGuid }.mapNotNull { item ->
                 val key = memoryKey(item.guid, category)
                 val n = prefs.getInt(key + "_n", 0)
                 val good = prefs.getInt(key + "_g", 0)
-                ShieldPolicy.rank(n, good, prefs.getLong(key + "_ms", 0))?.let { item to it }
+                ShieldEngine.recoveryRank(n, good, prefs.getLong(key + "_ms", 0))?.let { item to it }
             }.maxByOrNull { it.second }?.first
         }
         Scaffold(containerColor = colors.background) { padding ->
@@ -465,7 +533,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                 Spacer(Modifier.height(8.dp))
                 Text("Network Brain · $category", color = colors.onSurfaceVariant)
                 if (best != null) {
-                    ShieldCard("Рекомендация", best.profile.remarks.ifBlank { "Сервер" }, "Выбрать") { onAction(MainAction.SelectServer(best.guid)) }
+                    ShieldCard("Измеренный резерв", best.profile.remarks.ifBlank { "Сервер" }, "Выбрать") { onAction(MainAction.SelectServer(best.guid)) }
                 } else Text("Рекомендация появится после локальных наблюдений.", fontSize = 13.sp, color = colors.onSurfaceVariant)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     TextButton(onClick = { onAction(MainAction.UpdateSubscriptions) }) { Text("Обновить группу") }
@@ -536,14 +604,14 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                 }
                 Column(Modifier.padding(start = 12.dp).weight(1f)) {
                     Text("Pixel Shield", fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                    Text("Личный VPN  ·  5.6", color = colors.onSurfaceVariant, fontSize = 13.sp)
+                    Text("Личный VPN  ·  6.0 beta", color = colors.onSurfaceVariant, fontSize = 13.sp)
                 }
                 TextButton(onClick = { appearance = true }) { Text("◐", fontSize = 25.sp) }
             }
             Spacer(Modifier.height(24.dp))
             Text(if (transitionPending) "Переключение…" else if (running) "VPN запущен" else "VPN отключён", fontSize = 28.sp, fontWeight = FontWeight.SemiBold,
                 color = if (running) accent else colors.onBackground)
-            Text(if (running) "Время работы туннеля" else "Подключитесь к своему серверу", color = colors.onSurfaceVariant, textAlign = TextAlign.Center)
+            Text(if (running) health.label else "Подключитесь к своему серверу", color = colors.onSurfaceVariant, textAlign = TextAlign.Center)
             Spacer(Modifier.height(18.dp))
             val track = colors.outlineVariant
             val progress = if (running) ((elapsed ?: 0L) % 60L).toFloat() / 60f else 0f
@@ -629,6 +697,8 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
             Spacer(Modifier.height(8.dp))
             ShieldCard("Проверка соединения", if (running) model.formatStatus(state.status) else "Доступно после запуска", "Тест", enabled = running && !state.isTesting && !probeNow) { onAction(MainAction.TestCurrentServer) }
             Spacer(Modifier.height(16.dp))
+            ShieldCard("Connection Doctor", health.label, "Отчёт") { doctorOpen = true }
+            Spacer(Modifier.height(8.dp))
             ShieldCard("Shield Intelligence", "${mode.label} · " + if (power.isPowerSaveMode) "Экономия Android" else "Адаптивная диагностика", "Настроить") { settings = true }
             Spacer(Modifier.height(8.dp))
             ShieldCard("Seamless Network", "$networkMessage · смен сети: $handoffs", "Подробнее") { settings = true }
