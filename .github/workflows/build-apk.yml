@@ -417,6 +417,8 @@ jobs:
               internal val shieldBatchResults = _shieldBatchResults.asStateFlow()
               private val _shieldScanGroup = MutableStateFlow<String?>(null)
               internal val shieldScanGroup = _shieldScanGroup.asStateFlow()
+              private val _shieldScanActive = MutableStateFlow(false)
+              internal val shieldScanActive = _shieldScanActive.asStateFlow()
               private val _shieldScanTotal = MutableStateFlow(0)
               internal val shieldScanTotal = _shieldScanTotal.asStateFlow()
               private val _shieldScanPreparing = MutableStateFlow(false)
@@ -466,6 +468,7 @@ jobs:
                       _shieldBatchResults.value = emptyMap()
                       _shieldScanTotal.value = serverGuids.size
                       shieldScanRequestId = request.id
+                      _shieldScanActive.value = true
                   } else {
                       shieldScanRequestId = null
                   }''')
@@ -475,8 +478,14 @@ jobs:
                               _shieldBatchResults.update { it + (event.result.guid to event.result.delayMillis) }
                           }
                           queueTestResult(event.result, request)''')
-          s = replace_once(s, '        testRequests.cancelBulk()\n        testRequests.invalidateCurrent()', '        shieldScanRequestId = null\n        testRequests.cancelBulk()\n        testRequests.invalidateCurrent()')
-          s = replace_once(s, '        if (testRequests.completeBulk(requestId) == null) return\n        resetTestStatus()', '        if (testRequests.completeBulk(requestId) == null) return\n        if (shieldScanRequestId == requestId) shieldScanRequestId = null\n        resetTestStatus()')
+          s = replace_once(s, '        testRequests.cancelBulk()\n        testRequests.invalidateCurrent()', '        shieldScanRequestId = null\n        _shieldScanActive.value = false\n        testRequests.cancelBulk()\n        testRequests.invalidateCurrent()')
+          s = replace_once(s, '        if (testRequests.completeBulk(requestId) == null) return\n        resetTestStatus()', '        if (testRequests.completeBulk(requestId) == null) return\n        if (shieldScanRequestId == requestId) {\n            shieldScanRequestId = null\n            _shieldScanActive.value = false\n        }\n        resetTestStatus()')
+          s = replace_once(s, '                if (testRequests.completeBulk(event.requestId) != null) {\n                    cancelPendingTestResults()', '''                if (testRequests.completeBulk(event.requestId) != null) {
+                              if (shieldScanRequestId == event.requestId) {
+                                  shieldScanRequestId = null
+                                  _shieldScanActive.value = false
+                              }
+                              cancelPendingTestResults()''')
           s = replace_once(s, '            MainServiceEvent.SubUpdateFinish -> {\n                setupGroupTab(forceRefresh = true)', '''            MainServiceEvent.SubUpdateFinish -> {
                           if (shieldScanRequestId != null) cancelAllPing()
                           _shieldScanResults.value = emptyMap()
