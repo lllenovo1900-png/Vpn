@@ -139,7 +139,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                     context.contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, options) }
                     require(options.outWidth > 0 && options.outHeight > 0)
                     var sample = 1
-                    while (maxOf(options.outWidth, options.outHeight) / sample > 2400) sample *= 2
+                    while (maxOf(options.outWidth, options.outHeight) / sample > 3600 || (options.outWidth.toLong() / sample) * (options.outHeight.toLong() / sample) > 8_000_000L) sample *= 2
                     options.inJustDecodeBounds = false
                     options.inSampleSize = sample
                     val bitmap = context.contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, options) }
@@ -366,7 +366,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
         lastProbe?.takeIf { lastProbeAt > 0L && SystemClock.elapsedRealtime() - lastProbeAt <= 360_000L })
     if (doctorOpen) {
         val report = listOf(
-            "Pixel Shield 6.0 beta",
+            "Pixel Shield 6.0.1 beta",
             "Android API: " + Build.VERSION.SDK_INT,
             "Ядро: Xray",
             "Состояние: " + health.label,
@@ -411,7 +411,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                     Checkbox(checked = shareDevice, onCheckedChange = { shareDevice = it })
                     Column(Modifier.weight(1f)) {
                         Text("Совместимость HWID")
-                        Text("Для этой HTTPS-подписки: отправлять поставщику ID приложения на устройстве, модель и версию Android. Может занять место в лимите устройств. Повторный импорт без галочки отключает передачу.", fontSize = 12.sp, color = colors.onSurfaceVariant)
+                        Text("Для этой HTTPS-подписки: отправлять поставщику ID приложения на устройстве, модель и версию Android. Может занять место в лимите устройств. Повторный импорт без галочки отключает передачу. Happ и Pixel Shield могут считаться разными устройствами; если лимит исчерпан, попросите провайдера отвязать старое устройство. Не переустанавливайте приложение для сброса ID.", fontSize = 12.sp, color = colors.onSurfaceVariant)
                     }
                 }
                 if (shareDevice) {
@@ -430,7 +430,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                     closeImport()
                     runCatching { alternateScanner.launch(Intent(context, com.v2ray.ang.ui.mobile.ScannerActivity::class.java)) }
                         .onFailure { android.widget.Toast.makeText(context, "Камера недоступна. Выберите QR из галереи.", android.widget.Toast.LENGTH_LONG).show() }
-                }, modifier = Modifier.fillMaxWidth()) { Text("Альтернативная камера") }
+                }, modifier = Modifier.fillMaxWidth()) { Text("Альтернативная камера (плотные QR)") }
                 OutlinedButton(onClick = {
                     closeImport(); gallery.launch("image/*")
                 }, modifier = Modifier.fillMaxWidth()) { Text("QR-код из галереи") }
@@ -604,7 +604,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                 }
                 Column(Modifier.padding(start = 12.dp).weight(1f)) {
                     Text("Pixel Shield", fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                    Text("Личный VPN  ·  6.0 beta", color = colors.onSurfaceVariant, fontSize = 13.sp)
+                    Text("Личный VPN  ·  6.0.1 beta", color = colors.onSurfaceVariant, fontSize = 13.sp)
                 }
                 TextButton(onClick = { appearance = true }) { Text("◐", fontSize = 25.sp) }
             }
