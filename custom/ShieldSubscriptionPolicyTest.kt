@@ -11,6 +11,16 @@ class ShieldSubscriptionPolicyTest {
         assertEquals("Android", result["X-Device-OS"])
         assertEquals("Pixel", result["X-Device-Model"])
     }
+    @Test fun redirectPolicyAndActualTransmission() {
+        assertFalse(ShieldSubscriptionPolicy.maySend(false, true, true))
+        assertTrue(ShieldSubscriptionPolicy.maySend(true, true, false))
+        assertFalse(ShieldSubscriptionPolicy.maySend(true, false, false))
+        assertTrue(ShieldSubscriptionPolicy.maySend(true, false, true))
+        assertTrue(ShieldSubscriptionPolicy.headers("short", "16", "Pixel").isEmpty())
+        assertTrue(ShieldSubscriptionPolicy.reason("true", null, sent = true)!!.contains("отправлен"))
+        assertTrue(ShieldSubscriptionPolicy.reason("true", null, redirected = true, enabled = true)!!.contains("перенаправлении"))
+    }
+
     @Test fun refusalIsNotAValidServer() {
         assertNotNull(ShieldSubscriptionPolicy.reason("true", null))
         assertNotNull(ShieldSubscriptionPolicy.reason(null, "1"))
