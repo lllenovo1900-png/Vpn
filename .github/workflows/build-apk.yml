@@ -59,6 +59,7 @@ jobs:
       - name: Apply Pixel Shield interface
         run: |
           cp custom/ShieldHome.kt upstream/V2rayNG/app/src/main/java/com/v2ray/ang/ui/mobile/main/
+          cp custom/ShieldTheme.kt upstream/V2rayNG/app/src/main/java/com/v2ray/ang/ui/mobile/compose/
           python3 - <<'PY'
           from pathlib import Path
           import re
@@ -78,6 +79,13 @@ jobs:
           s = p.read_text()
           assert 'applicationId = "com.v2ray.ang"' in s
           p.write_text(s.replace('applicationId = "com.v2ray.ang"', 'applicationId = "app.pixelshield.vpn"'))
+          theme = root / 'src/main/java/com/v2ray/ang/ui/mobile/compose/Theme.kt'
+          s = theme.read_text()
+          anchor = '    val view = LocalView.current'
+          assert s.count(anchor) == 1
+          s = s.replace(anchor, '    val shieldPalette by ShieldThemeManager.palette.collectAsState()\n    val shieldScheme = shieldColorScheme(colorScheme, shieldPalette, darkTheme)\n' + anchor)
+          assert s.count('colorScheme = colorScheme') == 1
+          theme.write_text(s.replace('colorScheme = colorScheme', 'colorScheme = shieldScheme'))
           # Record the moment the real Android VPN interface is established.
           service = root / 'src/main/java/com/v2ray/ang/service/CoreVpnService.kt'
           s = service.read_text()
@@ -120,8 +128,8 @@ jobs:
           manifest.write_text(s.replace('android:icon="@mipmap/ic_launcher"', 'android:icon="@drawable/shield_legacy"'))
           gradle = root / 'build.gradle.kts'
           s = gradle.read_text()
-          s = re.sub(r'versionCode = 766\b', 'versionCode = 768', s)
-          s = s.replace('versionName = "2.4.6"', 'versionName = "3.0.0"')
+          s = re.sub(r'versionCode = 766\b', 'versionCode = 769', s)
+          s = s.replace('versionName = "2.4.6"', 'versionName = "4.0.0"')
           gradle.write_text(s)
           PY
       - name: Build signed debug APK
@@ -137,9 +145,16 @@ jobs:
           test -n "$apk"
           cp "$apk" output/PixelShieldVPN.apk
           sha256sum output/PixelShieldVPN.apk > output/SHA256SUMS.txt
+      - name: Verify APK signature and package
+        run: |
+          tools="$ANDROID_HOME/build-tools/37.0.0"
+          "$tools/apksigner" verify --verbose output/PixelShieldVPN.apk
+          "$tools/aapt" dump badging output/PixelShieldVPN.apk | sed -n '1p'
+          "$tools/aapt" dump badging output/PixelShieldVPN.apk | grep -q "name='app.pixelshield.vpn.fdroid'"
+          "$tools/aapt" dump badging output/PixelShieldVPN.apk | grep -q "versionName='4.0.0'"
       - uses: actions/upload-artifact@v4
         with:
-          name: PixelShieldVPN-v3
+          name: PixelShieldVPN-v4
           path: output/
           if-no-files-found: error
       - name: Archive modified upstream source
@@ -147,5 +162,5 @@ jobs:
           tar --exclude=.git --exclude=build --exclude=.gradle -czf PixelShield-source.tar.gz upstream
       - uses: actions/upload-artifact@v4
         with:
-          name: PixelShield-source-v3
+          name: PixelShield-source-v4
           path: PixelShield-source.tar.gz
