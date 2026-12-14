@@ -4,6 +4,9 @@ import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.Network
+import android.os.Build
+import kotlinx.coroutines.channels.Channel
 import android.os.SystemClock
 import android.os.PowerManager
 import com.v2ray.ang.ui.mobile.compose.ShieldThemeManager
@@ -57,7 +60,7 @@ import java.io.File
 import java.util.Locale
 
 private const val SESSION_FILE = "shield-vpn-session"
-private data class RouteSample(val vpn: Boolean, val validated: Boolean, val internet: Boolean, val transport: String, val dnsCount: Int = 0, val ipv6Default: Boolean = false)
+private data class RouteSample(val vpn: Boolean, val validated: Boolean, val internet: Boolean, val transport: String, val dnsCount: Int = 0, val ipv6Default: Boolean = false, val networkId: String? = null)
 
 private fun routeSample(context: Context): RouteSample {
     return runCatching {
@@ -74,7 +77,7 @@ private fun routeSample(context: Context): RouteSample {
                 caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true -> "Ethernet"
                 vpn -> "VPN (тип сети неизвестен)"
                 else -> "Нет данных"
-            }, properties?.dnsServers?.size ?: 0, properties?.routes?.any { it.isDefaultRoute && it.destination.address is java.net.Inet6Address } == true)
+            }, properties?.dnsServers?.size ?: 0, properties?.routes?.any { it.isDefaultRoute && it.destination.address is java.net.Inet6Address } == true, network?.toString())
     }.getOrElse { RouteSample(false, false, false, "Нет данных") }
 }
 
@@ -103,7 +106,14 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val prefs = remember(context) { context.getSharedPreferences("shield_brain", Context.MODE_PRIVATE) }
-    var eco by remember { mutableStateOf(prefs.getBoolean("eco", true)) }
+    var mode by remember { mutableStateOf(runCatching {
+        ShieldMode.valueOf(prefs.getString("mode_v5", "INTELLIGENCE") ?: "INTELLIGENCE")
+    }.getOrDefault(ShieldMode.INTELLIGENCE)) }
+    val power = remember(context) { context.getSystemService(Context.POWER_SERVICE) as PowerManager }
+    var handoffs by remember { mutableStateOf(0) }
+    var lastProbe by remember { mutableStateOf<Long?>(null) }
+    var networkMessage by remember { mutableStateOf("Ожидание сети") }
+    var probeNow by remember { mutableStateOf(false) }
     var autoRecovery by remember { mutableStateOf(prefs.getBoolean("recovery", false)) }
     var memoryRevision by remember { mutableStateOf(0) }
     var recoveryMessage by remember { mutableStateOf("Ожидание диагностики") }
@@ -125,89 +135,135 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
         transitionPending = false
         confirmRecovery = false
         recoveryMessage = "Ожидание диагностики"
+        lastProbe = null
+        handoffs = 0
+        probeNow = false
     }
 
-    LaunchedEffect(running, state.selectedGuid, eco, lifecycle) {
-        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-        elapsed = null
-        pulse = emptyList()
-        route = null
-        var lastSample = 0L
-        var sessionStart: Long? = null
-        var lastSessionRead = -10000L
-        while (true) {
-            val now = SystemClock.elapsedRealtime()
-            if (running && (sessionStart == null || now - lastSessionRead >= 5000L)) {
-                lastSessionRead = now
-                sessionStart = withContext(Dispatchers.IO) {
-                    runCatching { File(context.noBackupFilesDir, SESSION_FILE).readText().trim().toLong() }
-                        .getOrNull()?.takeIf { it > 0 && it <= now }
-                }
-            }
-            elapsed = if (running) sessionStart?.let { (now - it) / 1000 } else null
-            val saver = (context.getSystemService(Context.POWER_SERVICE) as PowerManager).isPowerSaveMode
-            val interval = if (eco && saver) 20000L else if (eco) 10000L else 5000L
-            if (lastSample == 0L || now - lastSample >= interval) {
-                lastSample = now
-                val current = withContext(Dispatchers.IO) { routeSample(context) }
-                route = current
-                if (running) {
-                    pulse = (pulse + current).takeLast(12)
-                    val guid = state.selectedGuid
-                    if (!guid.isNullOrBlank() && current.vpn) {
-                        val key = memoryKey(guid, current.transport)
-                        val total = prefs.getInt(key + "_n", 0).coerceIn(0, 1000)
-                        val good = prefs.getInt(key + "_g", 0).coerceIn(0, total)
-                        // A bounded rolling approximation, not an absolute security score.
-                        val nextTotal = if (total >= 1000) 501 else total + 1
-                        val nextGood = (if (total >= 1000) good / 2 else good) + if (current.internet && current.validated) 1 else 0
-                        prefs.edit().putInt(key + "_n", nextTotal).putInt(key + "_g", nextGood).apply()
-                        memoryRevision++
+    // The timer is foreground-only and uses a cached monotonic session start.
+    LaunchedEffect(running, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            elapsed = null
+            var start: Long? = null
+            var lastRead = -10000L
+            while (running) {
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastRead >= 5000L) {
+                    lastRead = now
+                    start = withContext(Dispatchers.IO) {
+                        runCatching { File(context.noBackupFilesDir, SESSION_FILE).readText().trim().toLong() }
+                            .getOrNull()?.takeIf { it > 0 && it <= now }
                     }
                 }
+                elapsed = start?.let { (now - it) / 1000 }
+                delay(1000)
             }
-            delay(if (running) 1000 else 5000)
-        }
         }
     }
 
-    // Optional real connectivity tests, only while the UI is visible.
-    // Never start a stopped VPN, never rotate servers automatically, and allow at most
-    // one restart per visible monitoring session. The tests use upstream test settings.
-    LaunchedEffect(running, autoRecovery, state.selectedGuid, lifecycle) {
-        if (!running || !autoRecovery) return@LaunchedEffect
-        val guid = state.selectedGuid
+    // Passive Android events, coalesced with a low-rate safety sample.
+    // No wake lock, radio scan, DNS request or background service is added.
+    LaunchedEffect(running, state.selectedGuid, mode, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            var consecutive = 0
-            var attempted = false
+            val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val changes = Channel<Unit>(Channel.CONFLATED)
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) { changes.trySend(Unit) }
+                override fun onLost(network: Network) { changes.trySend(Unit) }
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) { changes.trySend(Unit) }
+            }
+            val registered = if (Build.VERSION.SDK_INT >= 24) runCatching {
+                manager.registerDefaultNetworkCallback(callback)
+            }.isSuccess else false
+            var previous: RouteSample? = null
+            try {
+                while (true) {
+                    val current = withContext(Dispatchers.IO) { routeSample(context) }
+                    val prior = previous
+                    if (prior != null && (prior.networkId != current.networkId || prior.transport != current.transport)) {
+                        if (running) handoffs++
+                        networkMessage = "Сеть изменилась · туннель не перезапускается"
+                    } else {
+                        networkMessage = if (current.internet) "Сетевой маршрут доступен" else "Ожидание сетевого маршрута"
+                    }
+                    previous = current
+                    route = current
+                    if (running) pulse = (pulse + current).takeLast(12) else pulse = emptyList()
+                    val interval = ShieldPolicy.sampleMs(mode, power.isPowerSaveMode, running)
+                    // Debounce bursts without permanently losing the next network event.
+                    val minGap = if (power.isPowerSaveMode || mode == ShieldMode.ECO) 5000L else 2000L
+                    val begin = SystemClock.elapsedRealtime()
+                    withTimeoutOrNull(interval) { changes.receive() }
+                    delay((minGap - (SystemClock.elapsedRealtime() - begin)).coerceAtLeast(0L))
+                }
+            } finally {
+                if (registered) runCatching { manager.unregisterNetworkCallback(callback) }
+                changes.close()
+            }
+        }
+    }
+
+    // Opt-in core probes only while foregrounded; the test uses Xray's configured
+    // endpoints, not the Android route of the excluded VPN client itself.
+    LaunchedEffect(running, autoRecovery, state.selectedGuid, mode, lifecycle) {
+        if (!running || !autoRecovery) return@LaunchedEffect
+        val guid = state.selectedGuid ?: return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            var failures = 0
+            var stable = 0
+            var offered = false
+            var lastNetwork: String? = null
+            var lastKind: String? = null
             while (true) {
-                delay(60000)
+                delay(ShieldPolicy.probeMs(mode, power.isPowerSaveMode, failures, stable))
+                if (offered) continue
                 val before = model.uiState.value
                 if (!before.isRunning || before.selectedGuid != guid || before.isTesting || !SettingsManager.isVpnMode()) continue
                 val sample = withContext(Dispatchers.IO) { routeSample(context) }
-                if (!sample.vpn || !sample.internet) { consecutive = 0; recoveryMessage = "Нет подходящего VPN-маршрута для проверки"; continue }
-                if (attempted) continue
-                onAction(MainAction.TestCurrentServer)
-                val result = withTimeoutOrNull(25000L) {
-                    delay(1000)
-                    var answer: MainStatus.ConnectionTest? = null
-                    while (answer == null) {
-                        val current = model.uiState.value
-                        if (!current.isRunning || current.selectedGuid != guid) return@withTimeoutOrNull null
-                        answer = current.status as? MainStatus.ConnectionTest
-                        if (answer == null || current.isTesting) { answer = null; delay(500) }
-                    }
-                    answer
+                if (!sample.internet || sample.networkId == null) {
+                    failures = 0; stable = 0; recoveryMessage = "Нет сетевого маршрута"; continue
                 }
-                if (result == null) { consecutive = 0; recoveryMessage = "Тест не завершён; автоматический перезапуск не выполняется"; continue }
-                consecutive = if (result.result.delayMillis < 0) consecutive + 1 else 0
-                recoveryMessage = if (consecutive == 0) "Последний тест успешен" else "Неудачных тестов подряд: $consecutive"
-                val current = model.uiState.value
-                if (consecutive >= 2 && current.isRunning && current.selectedGuid == guid && SettingsManager.isVpnMode()) {
-                    // Ask rather than silently interrupting traffic; always-on/lockdown is controlled by Android.
-                    attempted = true
+                if (lastNetwork != sample.networkId || lastKind != sample.transport) {
+                    failures = 0; stable = 0
+                    lastNetwork = sample.networkId; lastKind = sample.transport
+                    delay(15000L)
+                }
+                val settled = withContext(Dispatchers.IO) { routeSample(context) }
+                if (settled.networkId != sample.networkId || settled.transport != sample.transport || !settled.internet) continue
+                if (model.uiState.value.selectedGuid != guid || !model.uiState.value.isRunning) continue
+                probeNow = true
+                val result = try { model.runShieldProbe() } finally { probeNow = false }
+                val after = withContext(Dispatchers.IO) { routeSample(context) }
+                if (model.uiState.value.selectedGuid != guid || !model.uiState.value.isRunning ||
+                    after.networkId != settled.networkId || after.transport != settled.transport || !after.internet) {
+                    failures = 0; stable = 0; recoveryMessage = "Сеть изменилась во время теста"; continue
+                }
+                if (result == null) {
+                    failures = 0; stable = 0; recoveryMessage = "Нет подтверждённого результата"; continue
+                }
+                val delayMs = result.delayMillis
+                lastProbe = delayMs
+                val key = memoryKey(guid, settled.transport)
+                val n = prefs.getInt(key + "_n", 0).coerceIn(0, 1000)
+                val good = prefs.getInt(key + "_g", 0).coerceIn(0, n)
+                val previous = prefs.getLong(key + "_ms", 0)
+                val nextN = if (n >= 1000) 501 else n + 1
+                val nextGood = (if (n >= 1000) good / 2 else good) + if (delayMs >= 0L) 1 else 0
+                prefs.edit().putInt(key + "_n", nextN).putInt(key + "_g", nextGood)
+                    .putLong(key + "_ms", ShieldPolicy.latency(previous, delayMs)).apply()
+                memoryRevision++
+                if (delayMs >= 0L) {
+                    stable = (stable + 1).coerceAtMost(10); failures = 0
+                    recoveryMessage = if (previous > 0 && delayMs > previous * 2 && delayMs > previous + 200)
+                        "Задержка выросла · наблюдаем" else "Тест успешен · ${delayMs} мс"
+                } else {
+                    stable = 0; failures++
+                    recoveryMessage = "Неудачных тестов подряд: $failures"
+                }
+                if (ShieldPolicy.shouldOfferRecovery(failures, true, offered)) {
+                    offered = true
                     confirmRecovery = true
-                    recoveryMessage = "Два неудачных теста: предложено восстановление"
+                    recoveryMessage = "Повторные ошибки · предложено восстановление"
                 }
             }
         }
@@ -241,11 +297,22 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                 Spacer(Modifier.height(18.dp))
                 ShieldCard("Стиль и цвета", "8 палитр · светлая, тёмная и системная тема", "Выбрать") { appearance = true }
                 Spacer(Modifier.height(10.dp))
-                ShieldToggle("Battery Sense", "Реже проверять сеть при экономии энергии. Диагностика приостанавливается вне открытого экрана.", eco) {
-                    eco = it; prefs.edit().putBoolean("eco", it).apply()
+                Text("Shield Balance", fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
+                Text("Режим диагностики. Скорость ядра и шифрование не меняются.", fontSize = 13.sp, color = colors.onSurfaceVariant)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ShieldMode.entries.forEach { option ->
+                        FilterChip(selected = mode == option, onClick = {
+                            mode = option; prefs.edit().putString("mode_v5", option.name).apply()
+                        }, label = { Text(option.label, fontSize = 11.sp) })
+                    }
                 }
+                Text(when (mode) {
+                    ShieldMode.ECO -> "Eco: редкая диагностика, минимум проверок."
+                    ShieldMode.INTELLIGENCE -> "Intelligence: адаптация частоты проверок по результатам."
+                    ShieldMode.TURBO -> "Turbo: более частая диагностика, не ускоритель трафика."
+                }, fontSize = 13.sp, color = colors.onSurfaceVariant)
                 Spacer(Modifier.height(10.dp))
-                ShieldToggle("Smart Recovery", "Проверка соединения раз в минуту на открытом экране. После двух ошибок предложит перезапуск. Использует заданный в настройках адрес проверки.", autoRecovery) {
+                ShieldToggle("Smart Recovery / Network DNA", "По желанию: тесты Xray при открытом приложении. Используются настроенные адреса проверки. История сохраняется локально.", autoRecovery) {
                     autoRecovery = it; prefs.edit().putBoolean("recovery", it).apply()
                 }
                 Spacer(Modifier.height(10.dp))
@@ -276,7 +343,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                 val key = memoryKey(item.guid, category)
                 val n = prefs.getInt(key + "_n", 0)
                 val good = prefs.getInt(key + "_g", 0)
-                if (n >= 5) item to (good + 2.0) / (n + 4.0) else null
+                ShieldPolicy.rank(n, good, prefs.getLong(key + "_ms", 0))?.let { item to it }
             }.maxByOrNull { it.second }?.first
         }
         Scaffold(containerColor = colors.background) { padding ->
@@ -306,8 +373,9 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                         val key = memoryKey(item.guid, category)
                         val n = prefs.getInt(key + "_n", 0)
                         val g = prefs.getInt(key + "_g", 0)
-                        val stats = if (n >= 5) " · ${100 * g / n}% успешных наблюдений ($n)" else " · мало данных"
-                        val latency = if (item.testDelayMillis > 0) " · ${item.testDelayMillis} мс" else ""
+                        val stats = if (n >= 3) " · ${100 * g / n}% успешных тестов ($n)" else " · мало данных"
+                        val smoothed = prefs.getLong(key + "_ms", 0)
+                        val latency = if (smoothed > 0) " · ~$smoothed мс" else if (item.testDelayMillis > 0) " · ${item.testDelayMillis} мс" else ""
                         ShieldCard(item.profile.remarks.ifBlank { "Сервер" }, item.profile.configType.name + latency + stats,
                             if (item.guid == state.selectedGuid) "Выбран" else "Выбрать", item.guid != state.selectedGuid) {
                             onAction(MainAction.SelectServer(item.guid))
@@ -355,7 +423,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                 }
                 Column(Modifier.padding(start = 12.dp).weight(1f)) {
                     Text("Pixel Shield", fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                    Text("Личный VPN  ·  4.0", color = colors.onSurfaceVariant, fontSize = 13.sp)
+                    Text("Личный VPN  ·  5.0", color = colors.onSurfaceVariant, fontSize = 13.sp)
                 }
                 TextButton(onClick = { appearance = true }) { Text("◐", fontSize = 25.sp) }
             }
@@ -407,7 +475,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("Пульс соединения", fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
-                            Text("Локальная диагностика Android · Battery Sense", fontSize = 12.sp, color = colors.onSurfaceVariant)
+                            Text("Android · Shield Balance", fontSize = 12.sp, color = colors.onSurfaceVariant)
                         }
                         TextButton(onClick = { pulseOpen = !pulseOpen }) { Text(if (pulseOpen) "Свернуть" else "Что это?") }
                     }
@@ -431,7 +499,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                         fontSize = 12.sp, color = colors.onSurfaceVariant)
                     if (pulseOpen) {
                         Spacer(Modifier.height(8.dp))
-                        Text("Каждые 5–20 секунд на открытом экране фиксируется состояние сети приложения. В режиме экономии проверки реже. Зелёный: Android видит VPN и доступ к интернету; янтарный: есть сетевой маршрут, но оба признака не подтверждены; красный: нет признака интернета. Серый: ещё нет измерения. Данные не отправляются нашим кодом на сервер и не доказывают отсутствие утечек. При исключении самого VPN-клиента его маршрут может отличаться от других приложений.",
+                        Text("На открытом экране используются события Android и резервные проверки раз в 5–30 секунд. В режиме экономии проверки реже. Зелёный: Android видит VPN и доступ к интернету; янтарный: есть сетевой маршрут, но оба признака не подтверждены; красный: нет признака интернета. Серый: ещё нет измерения. Данные не отправляются нашим кодом на сервер и не доказывают отсутствие утечек. При исключении самого VPN-клиента его маршрут может отличаться от других приложений.",
                             fontSize = 13.sp, color = colors.onSurfaceVariant)
                     }
                 }
@@ -441,9 +509,13 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
             Spacer(Modifier.height(8.dp))
             ShieldCard("Подписка", "Импорт VLESS или HTTPS", "Добавить") { importOpen = true }
             Spacer(Modifier.height(8.dp))
-            ShieldCard("Проверка соединения", if (running) model.formatStatus(state.status) else "Доступно после запуска", "Тест", enabled = running) { onAction(MainAction.TestCurrentServer) }
+            ShieldCard("Проверка соединения", if (running) model.formatStatus(state.status) else "Доступно после запуска", "Тест", enabled = running && !state.isTesting && !probeNow) { onAction(MainAction.TestCurrentServer) }
             Spacer(Modifier.height(16.dp))
-            ShieldCard("Smart Recovery", if (autoRecovery) recoveryMessage else "По желанию: проверка и предложение восстановления", "Настроить") { settings = true }
+            ShieldCard("Shield Intelligence", "${mode.label} · " + if (power.isPowerSaveMode) "Экономия Android" else "Адаптивная диагностика", "Настроить") { settings = true }
+            Spacer(Modifier.height(8.dp))
+            ShieldCard("Seamless Network", "$networkMessage · смен сети: $handoffs", "Подробнее") { settings = true }
+            Spacer(Modifier.height(8.dp))
+            ShieldCard("Network DNA / Recovery", if (probeNow) "Проверка Xray…" else if (autoRecovery) recoveryMessage else "Включи локальную историю тестов в настройках", "Настроить") { settings = true }
             Spacer(Modifier.height(8.dp))
             if (running) {
                 ShieldCard("Восстановление", "Перезапуск выбранного профиля может временно прервать связь", "Перезапуск") { confirmRecovery = true }
@@ -501,7 +573,7 @@ private fun ShieldCard(title: String, subtitle: String, action: String, enabled:
     }
 }
 
-private fun memoryKey(guid: String, transport: String): String = "score_" + guid + "_" + transport
+private fun memoryKey(guid: String, transport: String): String = "score_v5_" + guid + "_" + transport
 
 @Composable
 private fun ShieldToggle(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
