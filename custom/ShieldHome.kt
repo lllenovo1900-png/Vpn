@@ -6,6 +6,10 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.SystemClock
 import android.os.PowerManager
+import com.v2ray.ang.ui.mobile.compose.ShieldThemeManager
+import com.v2ray.ang.ui.mobile.compose.ThemeManager
+import com.v2ray.ang.ui.mobile.compose.shieldPalettes
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.lifecycle.Lifecycle
@@ -87,6 +91,16 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
     var servers by rememberSaveable { mutableStateOf(false) }
     var advancedServers by rememberSaveable { mutableStateOf(false) }
     var settings by rememberSaveable { mutableStateOf(false) }
+    var appearance by rememberSaveable { mutableStateOf(false) }
+    var lastToggle by remember { mutableStateOf(-10000L) }
+    var transitionUntil by remember { mutableStateOf(0L) }
+    var transitionPending by remember { mutableStateOf(false) }
+    LaunchedEffect(transitionUntil) {
+        if (transitionUntil > 0) {
+            delay((transitionUntil - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
+            transitionPending = false
+        }
+    }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val prefs = remember(context) { context.getSharedPreferences("shield_brain", Context.MODE_PRIVATE) }
     var eco by remember { mutableStateOf(prefs.getBoolean("eco", true)) }
@@ -107,6 +121,11 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
     var pulseOpen by rememberSaveable { mutableStateOf(false) }
     val running = state.isRunning
     val hasProfile = !state.selectedGuid.isNullOrEmpty()
+    LaunchedEffect(running, state.selectedGuid) {
+        transitionPending = false
+        confirmRecovery = false
+        recoveryMessage = "Ожидание диагностики"
+    }
 
     LaunchedEffect(running, state.selectedGuid, eco, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -114,12 +133,18 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
         pulse = emptyList()
         route = null
         var lastSample = 0L
+        var sessionStart: Long? = null
+        var lastSessionRead = -10000L
         while (true) {
             val now = SystemClock.elapsedRealtime()
-            elapsed = if (running) withContext(Dispatchers.IO) {
-                runCatching { File(context.noBackupFilesDir, SESSION_FILE).readText().trim().toLong() }
-                    .getOrNull()?.takeIf { it > 0 && it <= now }?.let { (now - it) / 1000 }
-            } else null
+            if (running && (sessionStart == null || now - lastSessionRead >= 5000L)) {
+                lastSessionRead = now
+                sessionStart = withContext(Dispatchers.IO) {
+                    runCatching { File(context.noBackupFilesDir, SESSION_FILE).readText().trim().toLong() }
+                        .getOrNull()?.takeIf { it > 0 && it <= now }
+                }
+            }
+            elapsed = if (running) sessionStart?.let { (now - it) / 1000 } else null
             val saver = (context.getSystemService(Context.POWER_SERVICE) as PowerManager).isPowerSaveMode
             val interval = if (eco && saver) 20000L else if (eco) 10000L else 5000L
             if (lastSample == 0L || now - lastSample >= interval) {
@@ -129,13 +154,13 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                 if (running) {
                     pulse = (pulse + current).takeLast(12)
                     val guid = state.selectedGuid
-                    if (!guid.isNullOrBlank() && current.vpn && current.internet) {
+                    if (!guid.isNullOrBlank() && current.vpn) {
                         val key = memoryKey(guid, current.transport)
                         val total = prefs.getInt(key + "_n", 0).coerceIn(0, 1000)
                         val good = prefs.getInt(key + "_g", 0).coerceIn(0, total)
                         // A bounded rolling approximation, not an absolute security score.
                         val nextTotal = if (total >= 1000) 501 else total + 1
-                        val nextGood = (if (total >= 1000) good / 2 else good) + if (current.validated) 1 else 0
+                        val nextGood = (if (total >= 1000) good / 2 else good) + if (current.internet && current.validated) 1 else 0
                         prefs.edit().putInt(key + "_n", nextTotal).putInt(key + "_g", nextGood).apply()
                         memoryRevision++
                     }
@@ -174,7 +199,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                     }
                     answer
                 }
-                if (result == null) { consecutive = 0; recoveryMessage = "Тест не завершён"; continue }
+                if (result == null) { consecutive = 0; recoveryMessage = "Тест не завершён; автоматический перезапуск не выполняется"; continue }
                 consecutive = if (result.result.delayMillis < 0) consecutive + 1 else 0
                 recoveryMessage = if (consecutive == 0) "Последний тест успешен" else "Неудачных тестов подряд: $consecutive"
                 val current = model.uiState.value
@@ -188,8 +213,25 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
         }
     }
 
-    BackHandler(enabled = servers || settings) {
-        if (advancedServers) advancedServers = false else { servers = false; settings = false }
+    BackHandler(enabled = appearance || servers || settings) {
+        if (appearance) appearance = false
+        else if (advancedServers) advancedServers = false
+        else { servers = false; settings = false }
+    }
+
+    if (confirmRecovery && running) {
+        AlertDialog(onDismissRequest = { confirmRecovery = false },
+            title = { Text("Восстановить соединение?") },
+            text = { Text("Перезапуск VPN может временно открыть обычное соединение, если в Android не включена блокировка без VPN. Продолжить?") },
+            confirmButton = { TextButton(onClick = {
+                confirmRecovery = false
+                if (model.uiState.value.isRunning) onAction(MainAction.RestartService)
+            }) { Text("Перезапуск") } },
+            dismissButton = { TextButton(onClick = { confirmRecovery = false }) { Text("Отмена") } })
+    }
+    if (appearance) {
+        ShieldAppearance { appearance = false }
+        return
     }
     if (settings) {
         Scaffold(containerColor = colors.background) { padding ->
@@ -197,6 +239,8 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                 TextButton(onClick = { settings = false }) { Text("‹  Главная") }
                 Text("Настройки Shield", fontSize = 30.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(18.dp))
+                ShieldCard("Стиль и цвета", "8 палитр · светлая, тёмная и системная тема", "Выбрать") { appearance = true }
+                Spacer(Modifier.height(10.dp))
                 ShieldToggle("Battery Sense", "Реже проверять сеть при экономии энергии. Диагностика приостанавливается вне открытого экрана.", eco) {
                     eco = it; prefs.edit().putBoolean("eco", it).apply()
                 }
@@ -311,12 +355,12 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                 }
                 Column(Modifier.padding(start = 12.dp).weight(1f)) {
                     Text("Pixel Shield", fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                    Text("Личный VPN  ·  3.0", color = colors.onSurfaceVariant, fontSize = 13.sp)
+                    Text("Личный VPN  ·  4.0", color = colors.onSurfaceVariant, fontSize = 13.sp)
                 }
-                TextButton(onClick = { settings = true }) { Text("•••", fontSize = 22.sp) }
+                TextButton(onClick = { appearance = true }) { Text("◐", fontSize = 25.sp) }
             }
             Spacer(Modifier.height(24.dp))
-            Text(if (running) "VPN запущен" else "VPN отключён", fontSize = 28.sp, fontWeight = FontWeight.SemiBold,
+            Text(if (transitionPending) "Переключение…" else if (running) "VPN запущен" else "VPN отключён", fontSize = 28.sp, fontWeight = FontWeight.SemiBold,
                 color = if (running) accent else colors.onBackground)
             Text(if (running) "Время работы туннеля" else "Подключитесь к своему серверу", color = colors.onSurfaceVariant, textAlign = TextAlign.Center)
             Spacer(Modifier.height(18.dp))
@@ -337,8 +381,16 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                 }
                 Button(onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    if (running || hasProfile) onAction(MainAction.ToggleService) else importOpen = true
-                }, modifier = Modifier.size(174.dp), shape = CircleShape,
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - lastToggle >= 1500L) {
+                        lastToggle = now
+                        if (running || hasProfile) {
+                            transitionPending = true
+                            transitionUntil = now + 8000L
+                            onAction(MainAction.ToggleService)
+                        } else importOpen = true
+                    }
+                }, enabled = !transitionPending, modifier = Modifier.size(174.dp), shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(containerColor = if (running) colors.tertiaryContainer else colors.surfaceContainerHigh,
                         contentColor = if (running) colors.onTertiaryContainer else colors.onSurface)) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -365,7 +417,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                             val sample = pulse.getOrNull(index - (12 - pulse.size))
                             val color = when {
                                 sample == null -> colors.outlineVariant
-                                sample.vpn && sample.validated -> accent
+                                sample.vpn && sample.validated -> if (colors.background.luminance() < .4f) Color(0xFF82E6A6) else Color(0xFF20763F)
                                 sample.internet -> Color(0xFFE5AD56)
                                 else -> colors.error
                             }
@@ -411,16 +463,6 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
             Spacer(Modifier.height(18.dp))
             Text("Независимый клиент • v2rayNG / Xray", color = colors.onSurfaceVariant, fontSize = 12.sp, textAlign = TextAlign.Center)
         }
-    }
-    if (confirmRecovery && running) {
-        AlertDialog(onDismissRequest = { confirmRecovery = false },
-            title = { Text("Восстановить соединение?") },
-            text = { Text("Перезапуск VPN может временно открыть обычное соединение, если в Android не включена блокировка без VPN. Продолжить?") },
-            confirmButton = { TextButton(onClick = {
-                confirmRecovery = false
-                if (model.uiState.value.isRunning) onAction(MainAction.RestartService)
-            }) { Text("Перезапуск") } },
-            dismissButton = { TextButton(onClick = { confirmRecovery = false }) { Text("Отмена") } })
     }
     if (importOpen) {
         AlertDialog(onDismissRequest = { importOpen = false; link = ""; reveal = false }, title = { Text("Добавить подписку") },
@@ -472,6 +514,64 @@ private fun ShieldToggle(title: String, subtitle: String, checked: Boolean, onCh
             }
             Spacer(Modifier.width(10.dp))
             Switch(checked = checked, onCheckedChange = onChange)
+        }
+    }
+}
+
+@Composable
+private fun ShieldAppearance(onBack: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val current by ShieldThemeManager.palette.collectAsStateWithLifecycle()
+    val mode by ThemeManager.themeMode.collectAsStateWithLifecycle()
+    Scaffold(containerColor = colors.background) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(20.dp)) {
+            TextButton(onClick = onBack) { Text("‹  Назад") }
+            Text("Стиль и цвета", fontSize = 32.sp, fontWeight = FontWeight.Bold)
+            Text("Выбери настроение своего VPN", color = colors.onSurfaceVariant)
+            Spacer(Modifier.height(22.dp))
+            Text("Оформление", fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("0" to "Система", "1" to "Светлая", "2" to "Тёмная").forEach { (id, label) ->
+                    FilterChip(selected = mode == id, onClick = {
+                        if (current == "amoled" && id != "2") ShieldThemeManager.select("mint")
+                        ThemeManager.setThemeMode(id)
+                    }, label = { Text(label, fontSize = 12.sp) })
+                }
+            }
+            Spacer(Modifier.height(20.dp))
+            Text("Палитра", fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(12.dp))
+            shieldPalettes.chunked(2).forEach { row ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    row.forEach { palette ->
+                        val selected = current == palette.id
+                        Card(onClick = { ShieldThemeManager.select(palette.id) }, modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(28.dp),
+                            colors = CardDefaults.cardColors(containerColor = if (selected) colors.primaryContainer else colors.surfaceContainer)) {
+                            Column(Modifier.fillMaxWidth().padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Box(Modifier.fillMaxWidth().height(100.dp).background(palette.night, RoundedCornerShape(20.dp)),
+                                    contentAlignment = Alignment.Center) {
+                                    Canvas(Modifier.size(76.dp)) {
+                                        drawCircle(palette.deep, radius = size.minDimension * .48f)
+                                        drawArc(palette.preview, -90f, 275f, false, style = Stroke(7.dp.toPx(), cap = StrokeCap.Round))
+                                        drawCircle(palette.pale, radius = size.minDimension * .23f)
+                                    }
+                                    if (selected) Surface(color = palette.pale, shape = CircleShape,
+                                        modifier = Modifier.align(Alignment.TopEnd).padding(6.dp).size(24.dp)) {
+                                        Box(contentAlignment = Alignment.Center) { Text("✓", color = palette.deep, fontWeight = FontWeight.Bold) }
+                                    }
+                                }
+                                Spacer(Modifier.height(9.dp))
+                                Text(palette.title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp,
+                                    color = if (selected) colors.onPrimaryContainer else colors.onSurface)
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+            Text("Цвета сохраняются на устройстве. Смена оформления не перезапускает VPN.", fontSize = 13.sp, color = colors.onSurfaceVariant)
         }
     }
 }
