@@ -142,6 +142,61 @@ jobs:
           anchor = '            if (time >= 0) {\n                val endpoint = SpeedtestManager.getRemoteIPInfo()'
           s = replace_once(s, anchor, '            if (time >= 0 && !requestId.startsWith("shield-probe-")) {\n                val endpoint = SpeedtestManager.getRemoteIPInfo()')
           core.write_text(s)
+          # The upstream package-name heuristic must not misidentify our Xray build.
+          utils = root / 'src/main/java/com/v2ray/ang/util/Utils.kt'
+          s = utils.read_text()
+          s = replace_once(s, 'fun isXray(): Boolean = BuildConfig.APPLICATION_ID.startsWith("com.v2ray.ang")',
+                           'fun isXray(): Boolean = true')
+          utils.write_text(s)
+          # Retain the underlying v2rayNG parser version in the compatibility UA,
+          # not our unrelated app version; provider-specified User-Agent still wins.
+          http = root / 'src/main/java/com/v2ray/ang/util/HttpUtil.kt'
+          s = http.read_text()
+          s = replace_once(s, '"v2rayNG/${BuildConfig.VERSION_NAME}"', '"v2rayNG/2.4.6"')
+          http.write_text(s)
+          # Trim per-line whitespace and BOMs in both ordinary and base64 imports.
+          configs = root / 'src/main/java/com/v2ray/ang/handler/AngConfigManager.kt'
+          s = configs.read_text()
+          anchor = 'servers.lines()\n                .distinct()'
+          assert s.count(anchor) == 2
+          s = s.replace(anchor, 'servers.lines()\n                .map { it.trim().trimStart(\'\\uFEFF\').trim() }\n                .filter { it.isNotEmpty() }\n                .distinct()')
+          s = replace_once(s, '            LogUtil.i(AppConfig.TAG, url)', '            // Do not log a subscription URL containing a private token.')
+          configs.write_text(s)
+          # Single subscription URL: refresh just that subscription, even if it is
+          # already registered. Report download failure rather than a false import success.
+          s = vm.read_text()
+          anchor = '                    val (count, countSub) = importBatchConfigFromText('
+          s = replace_once(s, anchor, '''                    val normalized = configText.trim().trimStart('\\uFEFF').trim()
+                              if (!normalized.contains('\\n') && !normalized.contains('\\r') &&
+                                  Utils.isValidSubUrl(normalized)) {
+                                  var subscription = MmkvManager.decodeSubscriptions().firstOrNull {
+                                      it.subscription.url == normalized
+                                  }
+                                  if (subscription == null) {
+                                      val guid = Utils.getUuid()
+                                      val name = runCatching { java.net.URI(Utils.fixIllegalUrl(normalized)).fragment }
+                                          .getOrNull()?.takeIf { it.isNotBlank() } ?: "Подписка"
+                                      MmkvManager.encodeSubscription(guid, SubscriptionItem(remarks = name, url = normalized))
+                                      subscription = MmkvManager.decodeSubscriptions().firstOrNull { it.guid == guid }
+                                  }
+                                  if (subscription == null) {
+                                      toast("Не удалось сохранить подписку")
+                                      return@withContext
+                                  }
+                                  val update = AngConfigManager.updateConfigViaSub(subscription)
+                                  setSelectedSubscriptionId(subscription.guid)
+                                  setupGroupTab(forceRefresh = true)
+                                  when {
+                                      update.configCount > 0 -> toast("Подписка обновлена: ${update.configCount} серверов")
+                                      update.skipCount > 0 -> toast("Подписка сохранена, но отключена в настройках")
+                                      else -> toast("Подписка сохранена, но серверы не загружены. Проверьте адрес, формат и User-Agent.")
+                                  }
+                                  return@withContext
+                              }
+                              val (count, countSub) = importBatchConfigFromText(''')
+          s = replace_once(s, '                        configText, uiState.value.selectedGroupId, true',
+                           '                        normalized, uiState.value.selectedGroupId, true')
+          vm.write_text(s)
           # Record the moment the real Android VPN interface is established.
           service = root / 'src/main/java/com/v2ray/ang/service/CoreVpnService.kt'
           s = service.read_text()
@@ -184,8 +239,8 @@ jobs:
           manifest.write_text(s.replace('android:icon="@mipmap/ic_launcher"', 'android:icon="@drawable/shield_legacy"'))
           gradle = root / 'build.gradle.kts'
           s = gradle.read_text()
-          s = re.sub(r'versionCode = 766\b', 'versionCode = 770', s)
-          s = s.replace('versionName = "2.4.6"', 'versionName = "5.0.0"')
+          s = re.sub(r'versionCode = 766\b', 'versionCode = 771', s)
+          s = s.replace('versionName = "2.4.6"', 'versionName = "5.1.0"')
           gradle.write_text(s)
           PY
       - name: Build signed debug APK
@@ -208,10 +263,10 @@ jobs:
           "$tools/apksigner" verify --verbose output/PixelShieldVPN.apk
           "$tools/aapt" dump badging output/PixelShieldVPN.apk | sed -n '1p'
           "$tools/aapt" dump badging output/PixelShieldVPN.apk | grep -q "name='app.pixelshield.vpn.fdroid'"
-          "$tools/aapt" dump badging output/PixelShieldVPN.apk | grep -q "versionName='5.0.0'"
+          "$tools/aapt" dump badging output/PixelShieldVPN.apk | grep -q "versionName='5.1.0'"
       - uses: actions/upload-artifact@v4
         with:
-          name: PixelShieldVPN-v5
+          name: PixelShieldVPN-v5.1
           path: output/
           if-no-files-found: error
       - name: Archive modified upstream source
@@ -219,5 +274,5 @@ jobs:
           tar --exclude=.git --exclude=build --exclude=.gradle -czf PixelShield-source.tar.gz upstream
       - uses: actions/upload-artifact@v4
         with:
-          name: PixelShield-source-v5
+          name: PixelShield-source-v5.1
           path: PixelShield-source.tar.gz
