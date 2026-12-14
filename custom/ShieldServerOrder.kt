@@ -4,6 +4,19 @@ internal enum class ShieldServerFilter(val title: String) {
     ALL("Все"), WORKING("Рабочие"), FAILED("Не прошли"), UNTESTED("Без теста")
 }
 internal object ShieldServerOrder {
+    // Return the first lowest successful measurement; null and failure never win.
+    fun bestIndex(delays: List<Long?>): Int? {
+        var index: Int? = null
+        var best = Long.MAX_VALUE
+        delays.forEachIndexed { i, delay ->
+            if (delay != null && delay >= 0L && (index == null || delay < best)) {
+                index = i
+                best = delay
+            }
+        }
+        return index
+    }
+
     fun matches(filter: ShieldServerFilter, delay: Long?): Boolean = when (filter) {
         ShieldServerFilter.ALL -> true
         ShieldServerFilter.WORKING -> delay != null && delay >= 0
