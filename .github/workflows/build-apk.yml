@@ -476,6 +476,9 @@ jobs:
           "$tools/aapt" dump badging output/PixelShieldVPN.apk | sed -n '1p'
           "$tools/aapt" dump badging output/PixelShieldVPN.apk | grep -q "name='app.pixelshield.vpn.fdroid'"
           "$tools/aapt" dump badging output/PixelShieldVPN.apk | grep -q "versionName='5.6.0'"
+          "$tools/aapt" dump xmltree output/PixelShieldVPN.apk AndroidManifest.xml > /tmp/shield-manifest.txt
+          grep -q 'com.journeyapps.barcodescanner.CaptureActivity' /tmp/shield-manifest.txt
+          grep -q 'android.permission.CAMERA' /tmp/shield-manifest.txt
       - uses: actions/upload-artifact@v4
         with:
           name: PixelShieldVPN-v5.6
