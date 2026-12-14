@@ -1,0 +1,24 @@
+package com.v2ray.ang.ui.mobile.main
+
+internal enum class ShieldServerFilter(val title: String) {
+    ALL("Все"), WORKING("Рабочие"), FAILED("Не прошли"), UNTESTED("Без теста")
+}
+internal object ShieldServerOrder {
+    fun matches(filter: ShieldServerFilter, delay: Long?): Boolean = when (filter) {
+        ShieldServerFilter.ALL -> true
+        ShieldServerFilter.WORKING -> delay != null && delay >= 0
+        ShieldServerFilter.FAILED -> delay != null && delay < 0
+        ShieldServerFilter.UNTESTED -> delay == null
+    }
+    fun rank(delay: Long?): Int = when {
+        delay == null -> 1
+        delay < 0 -> 2
+        else -> 0
+    }
+    fun delayOrder(delay: Long?): Long = delay?.takeIf { it >= 0 } ?: Long.MAX_VALUE
+    fun label(delay: Long?): String = when {
+        delay == null -> "Без проверки"
+        delay < 0 -> "Тест не пройден"
+        else -> "${delay} мс"
+    }
+}
