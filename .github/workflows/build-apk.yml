@@ -404,7 +404,10 @@ jobs:
           stop = '        isRunning = false'
           destroy = '    override fun onDestroy() {'
           assert s.count(start) == s.count(stop) == s.count(destroy) == 1
-          s = s.replace(start, start + '\n            runCatching { java.io.File(noBackupFilesDir, "shield-vpn-session").writeText(android.os.SystemClock.elapsedRealtime().toString()) }')
+          # Only mark a session after both TUN setup and native core start succeeded.
+          marker = '        runCatching { java.io.File(noBackupFilesDir, "shield-vpn-session").writeText(android.os.SystemClock.elapsedRealtime().toString()) }'
+          s = replace_once(s, '        // Start LAN sharing if enabled in settings', marker + '\n\n        // Start LAN sharing if enabled in settings')
+          s = replace_once(s, '        super.onCreate()', '        super.onCreate()\n        runCatching { java.io.File(noBackupFilesDir, "shield-vpn-session").delete() }')
           clear = '        runCatching { java.io.File(noBackupFilesDir, "shield-vpn-session").delete() }'
           s = s.replace(stop, stop + '\n' + clear)
           s = s.replace(destroy, destroy + '\n' + clear)
