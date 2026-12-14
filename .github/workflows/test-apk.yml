@@ -115,6 +115,18 @@ jobs:
               passed("Return from camera and open import dialog")
               tap("Отмена")
               find("+ Добавить")
+              # The all-subscriptions row exists even in a fresh installation.
+              # Scroll to it on smaller screens and verify that it opens details.
+              try:
+                  find("Все подписки", timeout=5)
+              except AssertionError:
+                  adb("shell", "input", "swipe", "500", "1800", "500", "850", "400")
+              tap("Все подписки")
+              find("‹ Подписки")
+              screenshot("04-subscription-detail")
+              passed("Open subscription row and profile detail")
+              tap("‹ Подписки")
+              find("+ Добавить")
               tap("‹ Главная")
               find("Настройки")
               tap("Настройки")
