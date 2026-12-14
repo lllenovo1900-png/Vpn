@@ -4,6 +4,14 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 
 class ShieldServerOrderTest {
+    @Test fun bestPingIgnoresFailuresAndUntestedProfiles() {
+        assertEquals(3, ShieldServerOrder.bestIndex(listOf(null, -1L, 200L, 35L, 82L)))
+        assertNull(ShieldServerOrder.bestIndex(listOf(null, -1L, -5L)))
+        assertNull(ShieldServerOrder.bestIndex(emptyList()))
+        assertEquals(1, ShieldServerOrder.bestIndex(listOf(120L, 0L, 0L)))
+        assertEquals(0, ShieldServerOrder.bestIndex(listOf(Long.MAX_VALUE)))
+    }
+
     @Test fun sortsSuccessfulBeforeUnknownAndFailed() {
         val values = listOf<Long?>(-1, 200, null, 0, 40)
         assertEquals(listOf<Long?>(0, 40, 200, null, -1), values.sortedWith(
