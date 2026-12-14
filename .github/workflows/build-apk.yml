@@ -74,6 +74,9 @@ jobs:
           cp custom/ShieldEngineTest.kt upstream/V2rayNG/app/src/test/java/com/v2ray/ang/ui/mobile/main/
           cp custom/ShieldServerOrder.kt upstream/V2rayNG/app/src/main/java/com/v2ray/ang/ui/mobile/main/
           cp custom/ShieldServerOrderTest.kt upstream/V2rayNG/app/src/test/java/com/v2ray/ang/ui/mobile/main/
+          mkdir -p upstream/V2rayNG/app/src/test/java/com/v2ray/ang/service/
+          cp custom/ShieldPingPolicy.kt upstream/V2rayNG/app/src/main/java/com/v2ray/ang/service/
+          cp custom/ShieldPingPolicyTest.kt upstream/V2rayNG/app/src/test/java/com/v2ray/ang/service/
           python3 - <<'PY'
           from pathlib import Path
           import re
@@ -494,6 +497,44 @@ jobs:
                           _shieldScanGroup.value = null
                           setupGroupTab(forceRefresh = true)''')
           vm.write_text(s)
+          # Shield real scans use Xray directly, avoid misleading TCP preflight
+          # rejection, and retry transient measurement failures once.
+          s = vm.read_text()
+          s = replace_once(s, '            onlyTcp = onlyTcp\n        )', '            onlyTcp = onlyTcp,\n            shieldAccurate = shieldServers != null\n        )')
+          vm.write_text(s)
+          dto = root / 'src/main/java/com/v2ray/ang/dto/TestServiceMessage.kt'
+          s = dto.read_text()
+          s = replace_once(s, '    val onlyTcp: Boolean = false', '    val onlyTcp: Boolean = false,\n    val shieldAccurate: Boolean = false')
+          dto.write_text(s)
+          test_service = root / 'src/main/java/com/v2ray/ang/service/CoreTestService.kt'
+          s = test_service.read_text()
+          s = replace_once(s, '                onlyTcp = message.onlyTcp,', '                onlyTcp = message.onlyTcp,\n                shieldAccurate = message.shieldAccurate,')
+          s = replace_once(s, '                if (message.subscriptionId.isNotEmpty()) {', '                if (message.subscriptionId.isNotEmpty() && !message.shieldAccurate) {')
+          test_service.write_text(s)
+          worker = root / 'src/main/java/com/v2ray/ang/service/RealPingWorkerService.kt'
+          s = worker.read_text()
+          s = replace_once(s, '    private val onlyTcp: Boolean = false,', '    private val onlyTcp: Boolean = false,\n    private val shieldAccurate: Boolean = false,')
+          s = replace_once(s, '    private val concurrency = SettingsManager.getRealPingConcurrency()', '''    private val concurrency = if (shieldAccurate && !onlyTcp) {
+                  val lowRam = (context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager)?.isLowRamDevice ?: false
+                  ShieldPingPolicy.parallelism(SettingsManager.getRealPingConcurrency(), Runtime.getRuntime().availableProcessors(), lowRam)
+              } else SettingsManager.getRealPingConcurrency()''')
+          s = replace_once(s, '    private val totalCount = AtomicInteger(0)', '    private val totalCount = AtomicInteger(guids.size)')
+          s = replace_once(s, '            totalCount.incrementAndGet()\n            scope.launch {', '            scope.launch {')
+          s = replace_once(s, '                } catch (_: Throwable) {\n                    // ignore\n                } finally {', '''                } catch (cancelled: CancellationException) {
+                              throw cancelled
+                          } catch (_: Exception) {
+                              if (scope.isActive && shieldAccurate) onEvent(RealPingEvent.Result(guid, -1L))
+                          } finally {''')
+          s = replace_once(s, '        if (!config.configType.isComplexType()\n            && config.configType != EConfigType.HYSTERIA2\n            && config.configType != EConfigType.WIREGUARD\n            && config.alpn?.startsWith("h3") != true', '        if (!shieldAccurate && !config.configType.isComplexType()\n            && config.configType != EConfigType.HYSTERIA2\n            && config.configType != EConfigType.WIREGUARD\n            && config.alpn?.startsWith("h3") != true')
+          s = replace_once(s, '        return RealPingExecutionLimiter.run(config.configType) {\n            CoreNativeManager.measureOutboundDelay(configResult.content, SettingsManager.getDelayTestUrl())\n        }', '''        val url = SettingsManager.getDelayTestUrl()
+                  suspend fun measure(): Long = RealPingExecutionLimiter.run(config.configType) {
+                      CoreNativeManager.measureOutboundDelay(configResult.content, url)
+                  }
+                  val first = measure()
+                  if (!shieldAccurate || !ShieldPingPolicy.shouldRetry(first, 1)) return first
+                  kotlinx.coroutines.delay(200L)
+                  return if (scope.isActive) measure() else retFailure''')
+          worker.write_text(s)
           # Record the moment the real Android VPN interface is established.
           service = root / 'src/main/java/com/v2ray/ang/service/CoreVpnService.kt'
           s = service.read_text()
@@ -552,8 +593,8 @@ jobs:
           manifest.write_text(s.replace('android:icon="@mipmap/ic_launcher"', 'android:icon="@drawable/shield_legacy"'))
           gradle = root / 'build.gradle.kts'
           s = gradle.read_text()
-          s = re.sub(r'versionCode = 766\b', 'versionCode = 783', s)
-          s = s.replace('versionName = "2.4.6"', 'versionName = "6.0.3-beta.1"')
+          s = re.sub(r'versionCode = 766\b', 'versionCode = 784', s)
+          s = s.replace('versionName = "2.4.6"', 'versionName = "6.0.4-beta.1"')
           s = replace_once(s, 'dependencies {', 'dependencies {\n    implementation("org.yaml:snakeyaml:2.7")\n    implementation("com.journeyapps:zxing-android-embedded:4.3.0")')
           gradle.write_text(s)
           PY
@@ -562,7 +603,7 @@ jobs:
         run: |
           echo "sdk.dir=$ANDROID_HOME" > local.properties
           chmod +x gradlew
-          ./gradlew :app:testFdroidDebugUnitTest --tests "*ShieldPolicyTest" --tests "*ShieldImportTest" --tests "*ShieldSubscriptionPolicyTest" --tests "*ShieldQrTest" --tests "*ShieldEngineTest" --tests "*ShieldServerOrderTest" -PNDK_VERSION="$NDK_VERSION" --no-daemon
+          ./gradlew :app:testFdroidDebugUnitTest --tests "*ShieldPolicyTest" --tests "*ShieldImportTest" --tests "*ShieldSubscriptionPolicyTest" --tests "*ShieldQrTest" --tests "*ShieldEngineTest" --tests "*ShieldServerOrderTest" --tests "*ShieldPingPolicyTest" -PNDK_VERSION="$NDK_VERSION" --no-daemon
           ./gradlew :app:assembleFdroidDebug -PNDK_VERSION="$NDK_VERSION" --no-daemon
       - name: Collect APK
         run: |
@@ -577,13 +618,13 @@ jobs:
           "$tools/apksigner" verify --verbose output/PixelShieldVPN.apk
           "$tools/aapt" dump badging output/PixelShieldVPN.apk | sed -n '1p'
           "$tools/aapt" dump badging output/PixelShieldVPN.apk | grep -q "name='app.pixelshield.vpn.fdroid'"
-          "$tools/aapt" dump badging output/PixelShieldVPN.apk | grep -q "versionName='6.0.3-beta.1'"
+          "$tools/aapt" dump badging output/PixelShieldVPN.apk | grep -q "versionName='6.0.4-beta.1'"
           "$tools/aapt" dump xmltree output/PixelShieldVPN.apk AndroidManifest.xml > /tmp/shield-manifest.txt
           grep -q 'com.journeyapps.barcodescanner.CaptureActivity' /tmp/shield-manifest.txt
           grep -q 'android.permission.CAMERA' /tmp/shield-manifest.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: PixelShieldVPN-v6.0.3-beta
+          name: PixelShieldVPN-v6.0.4-beta
           path: output/
           if-no-files-found: error
       - name: Collect and verify ARM64 edition
@@ -597,7 +638,7 @@ jobs:
           sha256sum output-arm64/PixelShieldVPN-arm64.apk > output-arm64/SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: PixelShieldVPN-v6.0.3-beta-arm64
+          name: PixelShieldVPN-v6.0.4-beta-arm64
           path: output-arm64/
           if-no-files-found: error
       - name: Archive modified upstream source
@@ -605,5 +646,5 @@ jobs:
           tar --exclude=.git --exclude=build --exclude=.gradle -czf PixelShield-source.tar.gz upstream
       - uses: actions/upload-artifact@v4
         with:
-          name: PixelShield-source-v6.0.3-beta
+          name: PixelShield-source-v6.0.4-beta
           path: PixelShield-source.tar.gz
