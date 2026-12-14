@@ -121,11 +121,17 @@ internal object ShieldImport {
     }
 
     private fun clash(n: Map<*, *>): ProfileItem {
-        val p = base(n, n.str("type"), true)
+        val p = base(n, n.str("type")?.lowercase(), true)
         val common = arrayOf("type","name","server","port","udp","password","uuid","cipher","alterId",
             "flow","tls","servername","sni","skip-cert-verify","alpn","client-fingerprint","network",
             "ws-opts","grpc-opts","reality-opts","username","obfs","obfs-password","up","down")
         require(n.only(*common))
+        require(!n.containsKey("flow") || p.configType == EConfigType.VLESS)
+        require(!n.containsKey("alterId") || p.configType == EConfigType.VMESS)
+        require(!n.containsKey("cipher") || p.configType in setOf(EConfigType.VMESS, EConfigType.SHADOWSOCKS))
+        require(n.keys.none { it in setOf("obfs","obfs-password","up","down") } || p.configType == EConfigType.HYSTERIA2)
+        require(!n.containsKey("ws-opts") || n.obj("ws-opts") != null)
+        require(!n.containsKey("grpc-opts") || n.obj("grpc-opts") != null)
         when (p.configType) {
             EConfigType.VLESS -> { p.method = "none"; p.flow = n.str("flow") }
             EConfigType.VMESS -> { require((n.str("alterId") ?: "0") == "0"); p.method = n.str("cipher") ?: "auto" }
@@ -137,6 +143,7 @@ internal object ShieldImport {
             else -> {}
         }
         val tls = n.flag("tls", p.configType == EConfigType.TROJAN || p.configType == EConfigType.HYSTERIA2)
+        if (p.configType == EConfigType.TROJAN || p.configType == EConfigType.HYSTERIA2) require(tls)
         p.security = if (tls) "tls" else "none"
         p.sni = n.str("servername") ?: n.str("sni")
         p.insecure = n.flag("skip-cert-verify")
@@ -164,9 +171,14 @@ internal object ShieldImport {
     }
 
     private fun sing(n: Map<*, *>): ProfileItem {
-        val p = base(n, n.str("type"), false)
+        val p = base(n, n.str("type")?.lowercase(), false)
         require(n.only("type","tag","server","server_port","uuid","password","method","security","alter_id",
             "flow","tls","transport","username","version","obfs","up_mbps","down_mbps"))
+        require(!n.containsKey("flow") || p.configType == EConfigType.VLESS)
+        require(!n.containsKey("alter_id") || p.configType == EConfigType.VMESS)
+        require(!n.containsKey("security") || p.configType == EConfigType.VMESS)
+        require(!n.containsKey("method") || p.configType == EConfigType.SHADOWSOCKS)
+        require(n.keys.none { it in setOf("obfs","up_mbps","down_mbps") } || p.configType == EConfigType.HYSTERIA2)
         when (p.configType) {
             EConfigType.VLESS -> { p.method = "none"; p.flow = n.str("flow") }
             EConfigType.VMESS -> { require((n.str("alter_id") ?: "0") == "0"); p.method = n.str("security") ?: "auto" }
@@ -187,6 +199,8 @@ internal object ShieldImport {
                 p.sni = t.str("server_name")
                 p.insecure = t.flag("insecure")
                 p.alpn = t.csv("alpn")
+                require(!t.containsKey("utls") || t.obj("utls") != null)
+                require(!t.containsKey("reality") || t.obj("reality") != null)
                 t.obj("utls")?.let { u ->
                     require(u.only("enabled","fingerprint"))
                     if (u.flag("enabled")) p.fingerPrint = u.str("fingerprint") ?: error("Missing fingerprint")
