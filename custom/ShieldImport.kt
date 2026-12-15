@@ -16,7 +16,7 @@ internal object ShieldImport {
     data class Converted(val profiles: List<ProfileItem>, val rejected: Int)
 
     fun normalize(input: String): String {
-        val text = input.trim().trimStart('\uFEFF').trim()
+        val text = ShieldEnvelope.prepare(input)
         val uri = runCatching { URI(text) }.getOrNull() ?: return text
         val allowed = when (uri.scheme?.lowercase()) {
             "clash", "clashmeta", "mihomo", "flclash" -> uri.host == "install-config"
