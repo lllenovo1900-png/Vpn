@@ -31,21 +31,56 @@ public final class SetupActivity extends Activity {
         root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(dp(24),dp(44),dp(24),dp(32));scroll.addView(root);
         setContentView(scroll);
         addText("Pixel Keys",34,true);
-        addText("Клавиатура для Android · 0.1 beta",16,false);
+        addText("Клавиатура для Android · 2.0 beta",16,false);
         addText("Настройка",23,true);
         addButton("1. Включить клавиатуру",()->startActivity(new Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)),true);
         addButton("2. Выбрать Pixel Keys",()->getSystemService(InputMethodManager.class).showInputMethodPicker(),false);
+        addText("Проверка ввода",23,true);
+        EditText test=new EditText(this);test.setHint("Напишите или продиктуйте текст");test.setContentDescription("Поле проверки");test.setTextColor(fg);test.setHintTextColor(dark?0xffaeb8c9:0xff566375);test.setMinLines(2);test.setGravity(android.view.Gravity.TOP);test.setPadding(dp(16),dp(12),dp(16),dp(12));test.setBackground(shape(card));
+        test.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);root.addView(test,new LinearLayout.LayoutParams(-1,-2));root.setFocusableInTouchMode(true);root.requestFocus();
+        addText("Размер и внешний вид",23,true);
+        choice("Тема","theme",new String[]{"Система","Светлая","Тёмная","Чёрная","Material You"},4);
+        slider("Высота клавиатуры","height",75,140,100,"%");
+        slider("Размер букв","font",75,140,100,"%");
+        slider("Скругление клавиш","radius",0,24,12," dp");
+        toggle("Цифровой ряд","numberRow",false);
+        toggle("Разделённая клавиатура на планшете","split",false);
+        addText("Ввод",23,true);
+        choice("Начальный язык","initialLanguage",new String[]{"Русский","English","Последний выбранный"},2);
+        toggle("Вибрация клавиш","haptic",true);
+        toggle("Звук клавиш","sound",false);
+        toggle("Автоматическая заглавная буква","autoCaps",true);
+        toggle("Пробел после ! и ?","autoSpace",false);
+        toggle("Дополнительные символы при удержании","longPress",true);
         addText("Голосовой ввод",23,true);
         status=addText("",15,false);
         addButton("Разрешить микрофон",()->requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},10),true);
-        Switch network=new Switch(this);network.setText("Разрешить системное онлайн-распознавание");network.setTextColor(fg);
-        network.setChecked(getSharedPreferences("keys",MODE_PRIVATE).getBoolean("networkVoice",false));
-        network.setOnCheckedChangeListener((v,checked)->getSharedPreferences("keys",MODE_PRIVATE).edit().putBoolean("networkVoice",checked).apply());
-        root.addView(network);
-        addText("По умолчанию используется распознавание на устройстве, если оно доступно. При включении онлайн-режима системная служба речи может передавать аудио поставщику. Pixel Keys не хранит текст ввода и не имеет собственного сетевого разрешения.",15,false);
-        addText("Проверка ввода",23,true);
-        EditText test=new EditText(this);test.setHint("Напишите или продиктуйте текст");test.setTextColor(fg);test.setHintTextColor(dark?0xffaeb8c9:0xff566375);test.setMinLines(3);test.setGravity(android.view.Gravity.TOP);test.setPadding(dp(16),dp(12),dp(16),dp(12));test.setBackground(shape(card));
-        test.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);root.addView(test,new LinearLayout.LayoutParams(-1,-2));root.setFocusableInTouchMode(true);root.requestFocus();
+        choice("Язык диктовки","voiceLanguage",new String[]{"Язык клавиатуры","Русский","English"},0);
+        choice("Распознавание","voiceMode",new String[]{"Только на устройстве","Системная служба (может использовать интернет)","Офлайн, затем системная служба"},0);
+        addText("Для системного распознавания может потребоваться интернет и установленная служба речи. Выбор второго или третьего варианта разрешает этой службе обрабатывать аудио. Pixel Keys не хранит текст ввода и не имеет собственного сетевого разрешения.",15,false);
+        addButton("Настройки системной речи",()->{try{startActivity(new Intent(android.provider.Settings.ACTION_VOICE_INPUT_SETTINGS));}catch(Exception e){Toast.makeText(this,"Откройте настройки языка и ввода Android.",Toast.LENGTH_LONG).show();}},false);
+        addButton("Сбросить размеры",()->{getSharedPreferences("keys",MODE_PRIVATE).edit().remove("height").remove("font").remove("radius").apply();recreate();},false);
+    }
+    private void toggle(String title,String id,boolean fallback){
+        Switch sw=new Switch(this);sw.setText(title);sw.setTextColor(fg);sw.setPadding(0,dp(8),0,dp(8));
+        sw.setChecked(getSharedPreferences("keys",MODE_PRIVATE).getBoolean(id,fallback));
+        sw.setOnCheckedChangeListener((v,checked)->getSharedPreferences("keys",MODE_PRIVATE).edit().putBoolean(id,checked).apply());root.addView(sw);
+    }
+    private void slider(String title,String id,int min,int max,int fallback,String unit){
+        int value=Math.max(min,Math.min(max,getSharedPreferences("keys",MODE_PRIVATE).getInt(id,fallback)));
+        TextView label=addText(title+" · "+value+unit,16,false);
+        SeekBar bar=new SeekBar(this);bar.setMax(max-min);bar.setProgress(value-min);root.addView(bar);
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+            public void onProgressChanged(SeekBar s,int progress,boolean user){label.setText(title+" · "+(progress+min)+unit);if(user)getSharedPreferences("keys",MODE_PRIVATE).edit().putInt(id,progress+min).apply();}
+            public void onStartTrackingTouch(SeekBar s){}
+            public void onStopTrackingTouch(SeekBar s){}
+        });
+    }
+    private void choice(String title,String id,String[] options,int fallback){
+        int selected=Math.max(0,Math.min(options.length-1,getSharedPreferences("keys",MODE_PRIVATE).getInt(id,fallback)));
+        addButton(title+" · "+options[selected],()->new android.app.AlertDialog.Builder(this).setTitle(title).setSingleChoiceItems(options,selected,(d,w)->{
+            getSharedPreferences("keys",MODE_PRIVATE).edit().putInt(id,w).apply();d.dismiss();recreate();
+        }).setNegativeButton("Отмена",null).show(),false);
     }
     private GradientDrawable shape(int color){GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(22));return d;}
     private TextView addText(String text,int size,boolean bold){TextView t=new TextView(this);t.setText(text);t.setTextColor(fg);t.setTextSize(size);if(bold)t.setTypeface(Typeface.DEFAULT,Typeface.BOLD);t.setPadding(0,dp(10),0,dp(8));root.addView(t);return t;}
