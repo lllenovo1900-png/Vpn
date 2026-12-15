@@ -27,11 +27,13 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+      - name: Download bundled offline models and dictionaries
+        run: bash PixelKeys/scripts/fetch-offline-assets.sh
       - name: Test keyboard model
         working-directory: PixelKeys
         run: |
           mkdir -p /tmp/key-tests
-          javac -encoding UTF-8 -d /tmp/key-tests app/src/main/java/app/pixelkeys/keyboard/KeyModel.java tests/KeyModelTest.java
+          javac -encoding UTF-8 -d /tmp/key-tests app/src/main/java/app/pixelkeys/keyboard/KeyModel.java app/src/main/java/app/pixelkeys/keyboard/WordIndex.java tests/KeyModelTest.java
           java -cp /tmp/key-tests app.pixelkeys.keyboard.KeyModelTest
       - name: Compile signed debug APK
         working-directory: PixelKeys
@@ -42,10 +44,18 @@ jobs:
           cp PixelKeys/app/build/outputs/apk/debug/app-debug.apk output/PixelKeys.apk
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose output/PixelKeys.apk
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging output/PixelKeys.apk | grep -q "name='app.pixelkeys.keyboard'"
+          python3 - <<'PY'
+          import zipfile
+          with zipfile.ZipFile("output/PixelKeys.apk") as z:
+              for p in ("assets/voice/ru.zip","assets/voice/en.zip","assets/words/ru.txt","assets/words/en.txt","assets/licenses/ATTRIBUTION.txt"):
+                  assert z.getinfo(p).file_size > 100, p
+              assert any(p.endswith("/libvosk.so") for p in z.namelist())
+          PY
+          if "$ANDROID_HOME/build-tools/35.0.0/aapt" dump permissions output/PixelKeys.apk | grep -q 'android.permission.INTERNET'; then exit 1; fi
           sha256sum output/PixelKeys.apk > output/SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: PixelKeys-v2.0.0-beta
+          name: PixelKeys-v3.0.0-beta
           path: output/
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
@@ -55,7 +65,10 @@ jobs:
             PixelKeys/settings.gradle
             PixelKeys/build.gradle
             PixelKeys/app/build.gradle
-            PixelKeys/app/src/
+            PixelKeys/app/src/main/java/
+            PixelKeys/app/src/main/res/
+            PixelKeys/app/src/main/AndroidManifest.xml
+            PixelKeys/scripts/
             PixelKeys/tests/
             PixelKeys/README.md
   smoke:
@@ -65,7 +78,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: PixelKeys-v2.0.0-beta
+          name: PixelKeys-v3.0.0-beta
           path: output
       - name: Enable KVM
         run: |
@@ -118,6 +131,8 @@ jobs:
               adb("shell","settings","put","secure","show_ime_with_hard_keyboard","1")
               adb("shell","am","start","-W","-n","app.pixelkeys.keyboard/.SetupActivity")
               tap("Поле проверки")
+              adb("shell","input","keyevent","KEYCODE_UNKNOWN")
+              time.sleep(2)
               tap("Переключить язык")
               tap("q")
               tap("w")
