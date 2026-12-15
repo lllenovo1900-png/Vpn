@@ -4,6 +4,10 @@ internal enum class ShieldServerFilter(val title: String) {
     ALL("Все"), WORKING("Рабочие"), FAILED("Не прошли"), UNTESTED("Без теста")
 }
 internal object ShieldServerOrder {
+    // The internal import bucket is not a real subscription when empty.
+    fun showGroup(isDefault: Boolean, profileCount: Int, hasUrl: Boolean): Boolean =
+        !isDefault || profileCount > 0 || hasUrl
+
     // Return the first lowest successful measurement; null and failure never win.
     fun bestIndex(delays: List<Long?>): Int? {
         var index: Int? = null
