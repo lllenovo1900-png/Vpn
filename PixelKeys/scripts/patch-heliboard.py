@@ -17,15 +17,15 @@ patch("app/build.gradle.kts",[
  ('applicationId = "helium314.keyboard"','applicationId = "app.pixelkeys.keyboard.core"'),
  ('minSdk = 21','minSdk = 26'),
  ('versionCode = 4201','versionCode = 7'),
- ('versionName = "4.2"','versionName = "4.0.0-beta.1"'),
+ ('versionName = "4.2"','versionName = "4.0.0-beta.2"'),
  ('listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")','listOf("arm64-v8a", "x86_64")'),
  ('applicationIdSuffix = ".debug"','// Pixel Keys package is fixed') if False else ('    // androidx','    implementation("com.alphacephei:vosk-android:0.3.75")\n    // androidx'),
  ('output.outputFileName = "HeliBoard_','output.outputFileName = "PixelKeys_')
 ])
 # Vosk uses JNA reflection/native bindings. Its desktop window helper is not used on Android.
-# Preserve native bindings and suppress only the documented desktop-only class reference.
+# Preserve native bindings and suppress desktop-only AWT references, which are absent from Android.
 with (root/"app/proguard-rules.pro").open("a") as rules:
-    rules.write("\n# Pixel Keys offline speech / JNA Android\n-dontwarn java.awt.Component\n-keep class com.sun.jna.** { *; }\n-keep class org.vosk.** { *; }\n")
+    rules.write("\n# Pixel Keys offline speech / JNA Android\n-dontwarn java.awt.**\n-keep class com.sun.jna.** { *; }\n-keep class org.vosk.** { *; }\n")
 # Keep debug signing and optimization but use a fixed, distinct package id.
 g=root/"app/build.gradle.kts";g.write_text(g.read_text().replace('applicationIdSuffix = ".debug"',''))
 patch(res+"donottranslate.xml",[
