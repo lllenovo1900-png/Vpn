@@ -45,7 +45,7 @@ jobs:
           sha256sum output/PixelKeys.apk > output/SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: PixelKeys-v0.1.0-beta
+          name: PixelKeys-v2.0.0-beta
           path: output/
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
@@ -65,7 +65,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: PixelKeys-v0.1.0-beta
+          name: PixelKeys-v2.0.0-beta
           path: output
       - name: Enable KVM
         run: |
@@ -79,8 +79,12 @@ jobs:
           from pathlib import Path
           def adb(*args): return subprocess.check_output(["adb",*args],timeout=45)
           def nodes():
-              adb("shell","uiautomator","dump","/sdcard/keys.xml")
-              return list(ET.fromstring(adb("shell","cat","/sdcard/keys.xml")).iter("node"))
+              try:
+                  adb("shell","rm","-f","/sdcard/keys.xml")
+                  adb("shell","uiautomator","dump","/sdcard/keys.xml")
+                  return list(ET.fromstring(adb("shell","cat","/sdcard/keys.xml")).iter("node"))
+              except (subprocess.SubprocessError,ET.ParseError):
+                  return []
           def tap(label):
               end=time.monotonic()+35
               while time.monotonic()<end:
@@ -112,8 +116,8 @@ jobs:
               adb("shell","ime","set",ime)
               assert adb("shell","settings","get","secure","default_input_method").decode().strip()==ime
               adb("shell","settings","put","secure","show_ime_with_hard_keyboard","1")
-              adb("shell","am","start","-n","app.pixelkeys.keyboard/.SetupActivity")
-              tap("Напишите или продиктуйте текст")
+              adb("shell","am","start","-W","-n","app.pixelkeys.keyboard/.SetupActivity")
+              tap("Поле проверки")
               tap("Переключить язык")
               tap("q")
               tap("w")
@@ -122,6 +126,15 @@ jobs:
               tap("Удалить")
               assert any(n.get("text")=="qw" for n in nodes()),"IME did not delete"
               assert any(n.get("content-desc")=="Голосовой ввод" for n in nodes()),"Microphone button missing"
+              # Compare rendered alphabet keys, allowing one pixel of layout rounding.
+              letters=[n for n in nodes() if n.get("content-desc") in set("qwertyuiopasdfghjklzxcvbnm")]
+              sizes=[]
+              for n in letters:
+                  b=list(map(int,re.findall(r"\d+",n.get("bounds",""))))
+                  if len(b)==4: sizes.append((b[2]-b[0],b[3]-b[1]))
+              assert len(sizes)>=20,"Alphabet keys not visible"
+              assert max(w for w,h in sizes)-min(w for w,h in sizes)<=2,"Unequal key widths"
+              assert max(h for w,h in sizes)-min(h for w,h in sizes)<=1,"Unequal key heights"
               print("PASS: system IME activated, English text committed, deletion worked, microphone button present")
           finally:
               Path("report/screen.png").write_bytes(adb("exec-out","screencap","-p"))
