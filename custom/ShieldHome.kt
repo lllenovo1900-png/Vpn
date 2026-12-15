@@ -26,6 +26,14 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import kotlinx.coroutines.launch
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -91,6 +99,27 @@ private fun routeSample(context: Context): RouteSample {
 
 private fun clock(seconds: Long): String = String.format(Locale.ROOT, "%02d:%02d:%02d",
     seconds / 3600, seconds / 60 % 60, seconds % 60)
+
+// A short, one-shot transition. Compose respects Android's animator duration scale.
+@Composable
+private fun Modifier.shieldEnterMotion(): Modifier {
+    var entered by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { entered = true }
+    val fraction = animateFloatAsState(if (entered) 1f else 0f,
+        animationSpec = tween(210, easing = FastOutSlowInEasing), label = "shield screen")
+    return graphicsLayer {
+        alpha = .78f + .22f * fraction.value
+        translationY = 10.dp.toPx() * (1f - fraction.value)
+    }
+}
+
+@Composable
+private fun ShieldProgress(done: Int, total: Int) {
+    val progress = animateFloatAsState(
+        if (total > 0) (done.toFloat() / total).coerceIn(0f, 1f) else 0f,
+        animationSpec = tween(160, easing = FastOutSlowInEasing), label = "shield scan progress")
+    LinearProgressIndicator(progress = { progress.value }, modifier = Modifier.fillMaxWidth())
+}
 
 @Composable
 fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate: (MainDestination) -> Unit) {
@@ -423,7 +452,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
         lastProbe?.takeIf { lastProbeAt > 0L && SystemClock.elapsedRealtime() - lastProbeAt <= 360_000L })
     if (doctorOpen) {
         val report = listOf(
-            "Pixel Shield 6.0.9 beta",
+            "Pixel Shield 6.1.0 beta",
             "Android API: " + Build.VERSION.SDK_INT,
             "Ядро: Xray",
             "Состояние: " + health.label,
@@ -522,7 +551,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
         return
     }
     if (settings) {
-        Scaffold(containerColor = colors.background) { padding ->
+        Scaffold(modifier = Modifier.shieldEnterMotion(), containerColor = colors.background) { padding ->
             Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(20.dp)) {
                 TextButton(onClick = { settings = false }) { Text("‹  Главная") }
                 Text("Настройки Shield", fontSize = 30.sp, fontWeight = FontWeight.Bold)
@@ -578,7 +607,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                     }
                 }
                 Spacer(Modifier.height(12.dp))
-                Text("Pixel Shield VPN · 6.0.9 beta", color = colors.onSurfaceVariant, fontSize = 12.sp)
+                Text("Pixel Shield VPN · 6.1.0 beta", color = colors.onSurfaceVariant, fontSize = 12.sp)
             }
         }
         return
@@ -650,7 +679,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
             })
     }
     if (servers && !advancedServers && !groupDetails) {
-        Scaffold(containerColor = colors.background) { padding ->
+        Scaffold(modifier = Modifier.shieldEnterMotion(), containerColor = colors.background) { padding ->
             LazyColumn(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
                 item {
@@ -696,7 +725,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                 .thenBy { it.profile.remarks.lowercase(Locale.ROOT) })
         }
         val bestVisible = profiles.filter { (scanResults[it.guid] ?: -1L) >= 0L }.minByOrNull { scanResults.getValue(it.guid) }
-        Scaffold(containerColor = colors.background) { padding ->
+        Scaffold(modifier = Modifier.shieldEnterMotion(), containerColor = colors.background) { padding ->
             LazyColumn(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 16.dp)) {
                 item {
@@ -750,8 +779,13 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                         delay < 0 -> colors.error
                         else -> colors.tertiary
                     }
-                    Card(colors = CardDefaults.cardColors(containerColor = if (item.guid == state.selectedGuid) colors.primaryContainer else colors.surfaceContainer),
-                        shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
+                    val rowColor by animateColorAsState(
+                        if (item.guid == state.selectedGuid) colors.primaryContainer else colors.surfaceContainer,
+                        animationSpec = tween(180), label = "server selected")
+                    Card(colors = CardDefaults.cardColors(containerColor = rowColor),
+                        shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()
+                            .animateItem(fadeInSpec = tween(120), fadeOutSpec = tween(100),
+                                placementSpec = spring(dampingRatio = 1f, stiffness = 500f))) {
                         Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                             ShieldRowIcon("profile:" + item.guid, "signal", Modifier.size(40.dp))
                             Spacer(Modifier.width(10.dp))
@@ -778,7 +812,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
         return
     }
     if (servers) {
-        Column(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().shieldEnterMotion()) {
             Surface(color = colors.surfaceContainer) {
                 Row(Modifier.fillMaxWidth().statusBarsPadding().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     TextButton(onClick = { advancedServers = false }) { Text("‹  Серверы") }
@@ -790,7 +824,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
         return
     }
 
-    Scaffold(containerColor = colors.background,
+    Scaffold(modifier = Modifier.shieldEnterMotion(), containerColor = colors.background,
         bottomBar = {
             Surface(color = colors.background) {
                 Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(vertical = 2.dp),
@@ -817,7 +851,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                         }
                         Column(Modifier.padding(start = 12.dp).weight(1f)) {
                             Text("Pixel Shield", fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                            Text("Личный VPN  ·  6.0.9 beta", color = colors.onSurfaceVariant, fontSize = 13.sp)
+                            Text("Личный VPN  ·  6.1.0 beta", color = colors.onSurfaceVariant, fontSize = 13.sp)
                         }
                     }
 
@@ -828,8 +862,21 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                     Spacer(Modifier.height(18.dp))
                     val track = colors.outlineVariant
                     val progress = if (running) ((elapsed ?: 0L) % 60L).toFloat() / 60f else 0f
-                    Box(Modifier.size(204.dp).background(Brush.radialGradient(listOf(
-                        if (running) accent.copy(alpha = .22f) else colors.surfaceContainer, colors.background)), CircleShape),
+                    val halo = animateColorAsState(
+                        if (running) accent.copy(alpha = .22f) else colors.surfaceContainer,
+                        animationSpec = tween(280), label = "VPN halo")
+                    val buttonColor = animateColorAsState(
+                        if (running) colors.tertiaryContainer else colors.surfaceContainerHigh,
+                        animationSpec = tween(280), label = "VPN button")
+                    val buttonText = animateColorAsState(
+                        if (running) colors.onTertiaryContainer else colors.onSurface,
+                        animationSpec = tween(220), label = "VPN text")
+                    val interaction = remember { MutableInteractionSource() }
+                    val pressed by interaction.collectIsPressedAsState()
+                    val buttonScale = animateFloatAsState(if (pressed) .95f else 1f,
+                        animationSpec = spring(dampingRatio = .8f, stiffness = 650f), label = "VPN press")
+                    Box(Modifier.size(204.dp)
+                        .background(Brush.radialGradient(listOf(halo.value, colors.background)), CircleShape),
                         contentAlignment = Alignment.Center) {
                         Canvas(Modifier.matchParentSize().padding(5.dp)) {
                             val stroke = 8.dp.toPx()
@@ -852,9 +899,15 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                                     onAction(MainAction.ToggleService)
                                 } else importOpen = true
                             }
-                        }, enabled = !transitionPending, modifier = Modifier.size(158.dp), shape = CircleShape,
-                            colors = ButtonDefaults.buttonColors(containerColor = if (running) colors.tertiaryContainer else colors.surfaceContainerHigh,
-                                contentColor = if (running) colors.onTertiaryContainer else colors.onSurface)) {
+                        }, enabled = !transitionPending, interactionSource = interaction,
+                            modifier = Modifier.size(158.dp).graphicsLayer {
+                                scaleX = buttonScale.value
+                                scaleY = buttonScale.value
+                            }, shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(containerColor = buttonColor.value,
+                                contentColor = buttonText.value,
+                                disabledContainerColor = buttonColor.value.copy(alpha = .75f),
+                                disabledContentColor = buttonText.value)) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text("⏻", fontSize = 43.sp, lineHeight = 46.sp)
                                 Text(if (running) elapsed?.let(::clock) ?: "—:—:—" else "00:00:00", fontSize = 23.sp, fontWeight = FontWeight.SemiBold)
@@ -901,8 +954,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                 }
                 if (batchBusy) {
                     if (scanPreparing || scanTotal == 0) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    else LinearProgressIndicator(progress = { (batchResults.size.toFloat() / scanTotal).coerceIn(0f, 1f) },
-                        modifier = Modifier.fillMaxWidth())
+                    else ShieldProgress(batchResults.size, scanTotal)
                     Text(if (scanPreparing) "Подготовка…" else "${batchResults.size} / $scanTotal",
                         color = colors.onSurfaceVariant, fontSize = 12.sp)
                 }
@@ -984,7 +1036,9 @@ private fun ShieldSubscriptionRow(id: String, name: String, results: List<Long?>
     val ok = results.count { it != null && it >= 0 }
     val failed = results.count { it != null && it < 0 }
     val unknown = results.size - ok - failed
-    Surface(color = if (selected) colors.primaryContainer else colors.surfaceContainer,
+    val rowColor by animateColorAsState(if (selected) colors.primaryContainer else colors.surfaceContainer,
+        animationSpec = tween(180), label = "subscription selected")
+    Surface(color = rowColor,
         shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Row(Modifier.weight(1f).combinedClickable(onClick = onOpen, onLongClick = onLongPress,
@@ -1042,7 +1096,7 @@ private fun ShieldScanPanel(busy: Boolean, preparing: Boolean, total: Int, resul
             if (busy) {
                 Spacer(Modifier.height(8.dp))
                 if (preparing || total == 0) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                else LinearProgressIndicator(progress = { (results.size.toFloat() / total).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+                else ShieldProgress(results.size, total)
             }
             Spacer(Modifier.height(8.dp))
             Button(onClick = if (busy) onCancel else onScan, enabled = busy || canScan, modifier = Modifier.fillMaxWidth()) {
@@ -1096,7 +1150,7 @@ private fun ShieldAppearance(onBack: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val current by ShieldThemeManager.palette.collectAsStateWithLifecycle()
     val mode by ThemeManager.themeMode.collectAsStateWithLifecycle()
-    Scaffold(containerColor = colors.background) { padding ->
+    Scaffold(modifier = Modifier.shieldEnterMotion(), containerColor = colors.background) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(20.dp)) {
             TextButton(onClick = onBack) { Text("‹  Назад") }
             Text("Стиль и цвета", fontSize = 32.sp, fontWeight = FontWeight.Bold)
