@@ -24,7 +24,19 @@ public final class VoiceEngineTest extends Instrumentation {
                     report.putString(lang,text.toString().trim());
                 }
             }
-            report.putString("stream","\nPASS: both embedded models loaded and decoded nonempty synthetic speech\n");
+            try(WhisperEngine engine=new WhisperEngine(getTargetContext())){
+                for(String lang:new String[]{"en","ru"}){
+                    try(InputStream input=getContext().getAssets().open(lang+".pcm")){
+                        byte[] bytes=input.readAllBytes();
+                        short[] pcm=new short[bytes.length/2];
+                        java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(pcm);
+                        String text=engine.recognize(pcm,lang);
+                        if(text.isBlank())throw new AssertionError("Whisper "+lang+" returned no words");
+                        report.putString("whisper_"+lang,text);
+                    }
+                }
+            }
+            report.putString("stream","\nPASS: Vosk and Whisper decoded both synthetic speech fixtures\n");
             finish(Activity.RESULT_OK,report);
         }catch(Throwable error){report.putString("stream","\nFAIL: "+error+"\n");finish(Activity.RESULT_CANCELED,report);}
     }
