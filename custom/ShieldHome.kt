@@ -186,11 +186,15 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
     var renameGroup by rememberSaveable { mutableStateOf<String?>(null) }
     var deleteGroup by rememberSaveable { mutableStateOf<String?>(null) }
     var renameText by rememberSaveable { mutableStateOf("") }
-    val groupNames = remember(state.groups, nameRevision) {
+    val defaultGroupId = com.v2ray.ang.AppConfig.DEFAULT_SUBSCRIPTION_ID
+    val defaultHasUrl = remember(state.groups, allProfiles, nameRevision) {
+        !com.v2ray.ang.handler.MmkvManager.decodeSubscription(defaultGroupId)?.url.isNullOrBlank()
+    }
+    val groupNames = remember(state.groups, nameRevision, defaultHasUrl) {
         state.groups.associate { group ->
             group.id to (if (group.id.isEmpty()) "Все подписки" else
                 prefs.getString("subscription_alias_" + group.id, null)?.takeIf { it.isNotBlank() }
-                    ?: group.remarks.ifBlank { "Подписка" })
+                    ?: if (group.id == defaultGroupId && !defaultHasUrl) "Отдельные профили" else group.remarks.ifBlank { "Подписка" })
         }
     }
     fun openRename(id: String) {
@@ -200,6 +204,12 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
     }
     val groupedProfiles = remember(allProfiles) {
         allProfiles.groupBy { it.profile.subscriptionId.ifEmpty { com.v2ray.ang.AppConfig.DEFAULT_SUBSCRIPTION_ID } }
+    }
+    val visibleGroups = remember(state.groups, groupedProfiles, defaultHasUrl) {
+        state.groups.filter { group ->
+            ShieldServerOrder.showGroup(group.id == defaultGroupId,
+                groupedProfiles[group.id].orEmpty().size, defaultHasUrl)
+        }
     }
     fun openGroup(id: String) {
         serverSearch = ""
@@ -461,7 +471,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
         lastProbe?.takeIf { lastProbeAt > 0L && SystemClock.elapsedRealtime() - lastProbeAt <= 360_000L })
     if (doctorOpen) {
         val report = listOf(
-            "Pixel Shield 6.1.2 beta",
+            "Pixel Shield 6.1.3 beta",
             "Android API: " + Build.VERSION.SDK_INT,
             "Ядро: Xray",
             "Состояние: " + health.label,
@@ -631,7 +641,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                     }
                 }
                 Spacer(Modifier.height(12.dp))
-                Text("Pixel Shield VPN · 6.1.2 beta", color = colors.onSurfaceVariant, fontSize = 12.sp)
+                Text("Pixel Shield VPN · 6.1.3 beta", color = colors.onSurfaceVariant, fontSize = 12.sp)
             }
         }
         return
@@ -709,7 +719,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                 item {
                     TextButton(onClick = { servers = false }) { Text("‹  Главная") }
                     Text("Серверы", fontSize = 30.sp, fontWeight = FontWeight.Bold)
-                    Text("${state.groups.count { it.id.isNotEmpty() }} групп · ${allProfiles.size} профилей", color = colors.onSurfaceVariant)
+                    Text("${visibleGroups.count { it.id.isNotEmpty() }} групп · ${allProfiles.size} профилей", color = colors.onSurfaceVariant)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilledTonalButton(onClick = { importOpen = true }, modifier = Modifier.weight(1f)) { Text("+ Добавить") }
                         OutlinedButton(onClick = { onAction(MainAction.ImportQRcode) }, modifier = Modifier.weight(1f)) { Text("QR-код") }
@@ -720,7 +730,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                     Spacer(Modifier.height(12.dp))
                     Text("Подписки", fontWeight = FontWeight.SemiBold, fontSize = 19.sp)
                 }
-                items(state.groups, key = { "group:" + it.id }) { group ->
+                items(visibleGroups, key = { "group:" + it.id }) { group ->
                     val members = if (group.id.isEmpty()) allProfiles else groupedProfiles[group.id].orEmpty()
                     ShieldSubscriptionRow(group.id, groupNames[group.id].orEmpty().ifBlank { "Подписка" },
                         members.map { scanResults[it.guid] }, members.map { it.profile.remarks }, scanBusy, batchBusy && (scanGroup == group.id || scanGroup == ""),
@@ -875,7 +885,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                         }
                         Column(Modifier.padding(start = 12.dp).weight(1f)) {
                             Text("Pixel Shield", fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                            Text("Личный VPN  ·  6.1.2 beta", color = colors.onSurfaceVariant, fontSize = 13.sp)
+                            Text("Личный VPN  ·  6.1.3 beta", color = colors.onSurfaceVariant, fontSize = 13.sp)
                         }
                     }
 
@@ -1025,7 +1035,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                         color = colors.onSurfaceVariant, fontSize = 12.sp)
                 }
             }
-            items(state.groups.filter { it.id.isNotEmpty() }, key = { "home:" + it.id }) { group ->
+            items(visibleGroups.filter { it.id.isNotEmpty() }, key = { "home:" + it.id }) { group ->
                 val members = groupedProfiles[group.id].orEmpty()
                 ShieldSubscriptionRow(group.id, groupNames[group.id].orEmpty().ifBlank { "Подписка" },
                     members.map { scanResults[it.guid] }, members.map { it.profile.remarks }, scanBusy, batchBusy && (scanGroup == group.id || scanGroup == ""),
