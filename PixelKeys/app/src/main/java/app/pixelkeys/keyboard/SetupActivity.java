@@ -31,7 +31,7 @@ public final class SetupActivity extends Activity {
         root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(dp(24),dp(44),dp(24),dp(32));scroll.addView(root);
         setContentView(scroll);
         addText("Pixel Keys",34,true);
-        addText("Клавиатура для Android · 3.0 beta",16,false);
+        addText("Клавиатура для Android · 3.0.1 beta",16,false);
         addText("Настройка",23,true);
         addButton("1. Включить клавиатуру",()->startActivity(new Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)),true);
         addButton("2. Выбрать Pixel Keys",()->getSystemService(InputMethodManager.class).showInputMethodPicker(),false);
@@ -58,6 +58,7 @@ public final class SetupActivity extends Activity {
         addButton("Разрешить микрофон",()->requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},10),true);
         choice("Язык диктовки","voiceLanguage",new String[]{"Язык клавиатуры","Русский","English"},0);
         addText("Встроенные русская и английская модели. Интернет и служба Google не нужны. При первом запуске модель распаковывается в память устройства. Нажмите микрофон, говорите, затем нажмите ■ для вставки текста. Записи и история ввода не сохраняются.",15,false);
+        addButton("Проверить микрофон / отдельная диктовка",()->startActivity(new Intent(this,VoiceActivity.class)),true);
         addButton("Сбросить размеры",()->{getSharedPreferences("keys",MODE_PRIVATE).edit().remove("height").remove("font").remove("radius").apply();recreate();},false);
     }
     private void toggle(String title,String id,boolean fallback){
