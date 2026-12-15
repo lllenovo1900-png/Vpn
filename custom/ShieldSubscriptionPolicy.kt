@@ -33,8 +33,27 @@ internal object ShieldSubscriptionPolicy {
     }
 
     fun bodyReason(body: String): String? = body.lineSequence().firstNotNullOfOrNull { line ->
-        if (!line.trimStart().startsWith("vless://", true) || '#' !in line) null
-        else runCatching { URLDecoder.decode(line.substringAfterLast('#').trim(), "UTF-8") }
+        val value = line.trim()
+        placeholder(value) ?: if (!value.startsWith("vless://", true) || '#' !in value) null
+        else runCatching { URLDecoder.decode(value.substringAfterLast('#').trim(), "UTF-8") }
             .getOrNull()?.let(::placeholder)
     }
+
+    // Only fixed messages, status codes and booleans. Never copy a response body or URL.
+    fun failure(code: Int?, sent: Boolean, format: String, hasBody: Boolean): String {
+        val detail = when (code) {
+            401, 403 -> "Провайдер отказал в доступе. Проверьте подписку, разрешённый клиент и HWID."
+            404, 410 -> "Ссылка не найдена или больше не действует."
+            429 -> "Провайдер ограничил частоту запросов. Повторите позднее."
+            in 500..599 -> "Сервис провайдера временно недоступен."
+            null -> "HTTP-ответ не получен. Проверьте сеть и доступность адреса."
+            else -> if (hasBody) "Ответ получен, но совместимые профили не найдены ($format)." else "Пустой или недоступный ответ."
+        }
+        return "HTTP: " + (code?.toString() ?: "нет ответа") + " · HWID: " +
+            (if (sent) "отправлен" else "не отправлен") + ". " + detail
+    }
+
+    fun shouldRetryDirect(code: Int?, denial: String?): Boolean =
+        denial == null && (code == null || code in 500..599)
+
 }
