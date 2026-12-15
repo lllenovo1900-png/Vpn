@@ -23,7 +23,7 @@ jobs:
           java-version: '17'
       - uses: android-actions/setup-android@v3
         with:
-          packages: 'platforms;android-35 build-tools;35.0.0 platform-tools'
+          packages: 'platforms;android-35 build-tools;35.0.0 platform-tools ndk;28.2.13676358 cmake;3.22.1'
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
@@ -57,15 +57,17 @@ jobs:
           python3 - <<'PY'
           import zipfile
           with zipfile.ZipFile("output/PixelKeys.apk") as z:
-              for p in ("assets/voice/ru.zip","assets/voice/en.zip","assets/words/ru.txt","assets/words/en.txt","assets/licenses/ATTRIBUTION.txt"):
+              for p in ("assets/voice/ru.zip","assets/voice/en.zip","assets/voice/whisper-base-q5_1.bin","assets/words/ru.txt","assets/words/en.txt","assets/licenses/ATTRIBUTION.txt"):
                   assert z.getinfo(p).file_size > 100, p
               assert any(p.endswith("/libvosk.so") for p in z.namelist())
+              for abi in ("arm64-v8a","x86_64"):
+                  assert z.getinfo("lib/"+abi+"/libpixelwhisper.so").file_size > 10000
           PY
           if "$ANDROID_HOME/build-tools/35.0.0/aapt" dump permissions output/PixelKeys.apk | grep -q 'android.permission.INTERNET'; then exit 1; fi
           sha256sum output/PixelKeys.apk > output/SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: PixelKeys-v3.0.1-beta
+          name: PixelKeys-v3.1.0-beta
           path: output/
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
@@ -81,6 +83,8 @@ jobs:
             PixelKeys/build.gradle
             PixelKeys/app/build.gradle
             PixelKeys/app/src/androidTest/java/
+            PixelKeys/app/src/main/cpp/CMakeLists.txt
+            PixelKeys/app/src/main/cpp/bridge.cpp
             PixelKeys/app/src/main/java/
             PixelKeys/app/src/main/res/
             PixelKeys/app/src/main/AndroidManifest.xml
@@ -94,7 +98,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: PixelKeys-v3.0.1-beta
+          name: PixelKeys-v3.1.0-beta
           path: output
       - uses: actions/download-artifact@v4
         with:
@@ -110,7 +114,7 @@ jobs:
           cat > smoke.py <<'PY'
           import subprocess,time,re,xml.etree.ElementTree as ET
           from pathlib import Path
-          def adb(*args): return subprocess.check_output(["adb",*args],timeout=180)
+          def adb(*args): return subprocess.check_output(["adb",*args],timeout=360)
           def nodes():
               try:
                   adb("shell","rm","-f","/sdcard/keys.xml")
@@ -137,7 +141,7 @@ jobs:
               native=adb("shell","am","instrument","-w","app.pixelkeys.keyboard.test/app.pixelkeys.keyboard.VoiceEngineTest").decode(errors="replace")
               Path("report/native-voice.txt").write_text(native)
               print(native)
-              assert "PASS: both embedded models loaded and decoded nonempty synthetic speech" in native and "INSTRUMENTATION_CODE: -1" in native,"Native voice test failed"
+              assert "PASS: Vosk and Whisper decoded both synthetic speech fixtures" in native and "INSTRUMENTATION_CODE: -1" in native,"Native voice test failed"
               # Package installation and InputMethodManager's service discovery are asynchronous.
               ime=None
               deadline=time.monotonic()+35
