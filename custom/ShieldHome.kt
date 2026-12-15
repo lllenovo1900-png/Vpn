@@ -28,6 +28,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -139,11 +141,13 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
     val scanPreparing by model.shieldScanPreparing.collectAsStateWithLifecycle()
     val scanActive by model.shieldScanActive.collectAsStateWithLifecycle()
     val batchBusy = scanActive || scanPreparing
-    val scanBusy = state.isTesting || batchBusy
+    val scanBusy = state.isTesting || batchBusy || deletingGroup != null
     var serverFilter by rememberSaveable { mutableStateOf(ShieldServerFilter.ALL) }
     var serverSearch by rememberSaveable { mutableStateOf("") }
     var nameRevision by remember { mutableIntStateOf(0) }
     var renameGroup by rememberSaveable { mutableStateOf<String?>(null) }
+    var deleteGroup by rememberSaveable { mutableStateOf<String?>(null) }
+    val deletingGroup by model.shieldDeletingGroup.collectAsStateWithLifecycle()
     var renameText by rememberSaveable { mutableStateOf("") }
     val groupNames = remember(state.groups, nameRevision) {
         state.groups.associate { group ->
@@ -422,7 +426,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
         lastProbe?.takeIf { lastProbeAt > 0L && SystemClock.elapsedRealtime() - lastProbeAt <= 360_000L })
     if (doctorOpen) {
         val report = listOf(
-            "Pixel Shield 6.0.7 beta",
+            "Pixel Shield 6.0.8 beta",
             "Android API: " + Build.VERSION.SDK_INT,
             "Ядро: Xray",
             "Состояние: " + health.label,
@@ -633,6 +637,42 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
         }
         return
     }
+    deleteGroup?.let { id ->
+        val title = groupNames[id].orEmpty().ifBlank { "Подписка" }
+        val count = groupedProfiles[id].orEmpty().size
+        val active = running && chosen?.let {
+            it.profile.subscriptionId.ifEmpty { com.v2ray.ang.AppConfig.DEFAULT_SUBSCRIPTION_ID } == id
+        } == true
+        AlertDialog(
+            onDismissRequest = { if (deletingGroup == null) deleteGroup = null },
+            icon = { ShieldRowIcon("delete:" + id, "globe", Modifier.size(44.dp)) },
+            title = { Text("Удалить подписку?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(title, fontWeight = FontWeight.SemiBold)
+                    Text("Подписка и все её профили ($count) будут удалены с этого устройства. Оплаченная подписка у провайдера не отменяется.")
+                    if (active) Text("Сначала отключите VPN, чтобы удалить текущую подписку.", color = colors.error)
+                    else if (scanBusy || transitionPending) Text("Остановите проверку или дождитесь переключения VPN.", color = colors.onSurfaceVariant)
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = !active && !scanBusy && !transitionPending && state.groups.any { it.id == id },
+                    onClick = {
+                        model.deleteShieldSubscription(id) {
+                            prefs.edit().remove("subscription_alias_" + id).apply()
+                            nameRevision++
+                            deleteGroup = null
+                            if (servers) groupDetails = false
+                        }
+                    }, colors = ButtonDefaults.textButtonColors(contentColor = colors.error)) {
+                    Text(if (deletingGroup == id) "Удаление…" else "Удалить")
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = deletingGroup == null, onClick = { deleteGroup = null }) { Text("Отмена") }
+            }
+        )
+    }
     renameGroup?.let { id ->
         AlertDialog(onDismissRequest = { renameGroup = null },
             title = { Text("Название подписки") },
@@ -685,7 +725,8 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                     ShieldSubscriptionRow(group.id, groupNames[group.id].orEmpty().ifBlank { "Подписка" },
                         members.map { scanResults[it.guid] }, members.map { it.profile.remarks }, scanBusy, batchBusy && (scanGroup == group.id || scanGroup == ""),
                         selected = chosen?.let { group.id.isNotEmpty() && (it.profile.subscriptionId.ifEmpty { com.v2ray.ang.AppConfig.DEFAULT_SUBSCRIPTION_ID }) == group.id } == true,
-                        onOpen = { openGroup(group.id) }, onScan = { scanGroupNow(group.id) })
+                        onOpen = { openGroup(group.id) }, onScan = { scanGroupNow(group.id) },
+                        onLongPress = if (group.id.isNotEmpty()) ({ haptic.performHapticFeedback(HapticFeedbackType.LongPress); deleteGroup = group.id }) else null)
                 }
                 item {
                     ShieldCard("Управление подписками", "Редактирование, обновление и настройки", "Открыть") { onNavigate(MainDestination.Subscriptions) }
@@ -829,7 +870,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                         }
                         Column(Modifier.padding(start = 12.dp).weight(1f)) {
                             Text("Pixel Shield", fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                            Text("Личный VPN  ·  6.0.7 beta", color = colors.onSurfaceVariant, fontSize = 13.sp)
+                            Text("Личный VPN  ·  6.0.8 beta", color = colors.onSurfaceVariant, fontSize = 13.sp)
                         }
                     }
 
@@ -924,7 +965,8 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                 ShieldSubscriptionRow(group.id, groupNames[group.id].orEmpty().ifBlank { "Подписка" },
                     members.map { scanResults[it.guid] }, members.map { it.profile.remarks }, scanBusy, batchBusy && (scanGroup == group.id || scanGroup == ""),
                     selected = chosen?.let { (it.profile.subscriptionId.ifEmpty { com.v2ray.ang.AppConfig.DEFAULT_SUBSCRIPTION_ID }) == group.id } == true,
-                    onOpen = { openGroup(group.id) }, onScan = { scanGroupNow(group.id) })
+                    onOpen = { openGroup(group.id) }, onScan = { scanGroupNow(group.id) },
+                        onLongPress = if (group.id.isNotEmpty()) ({ haptic.performHapticFeedback(HapticFeedbackType.LongPress); deleteGroup = group.id }) else null)
             }
         }
     }
@@ -983,9 +1025,11 @@ private fun ShieldRowIcon(key: String, kind: String, modifier: Modifier = Modifi
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ShieldSubscriptionRow(id: String, name: String, results: List<Long?>, profileNames: List<String>, busy: Boolean,
-                                  testingThis: Boolean, selected: Boolean, onOpen: () -> Unit, onScan: () -> Unit) {
+                                  testingThis: Boolean, selected: Boolean, onOpen: () -> Unit, onScan: () -> Unit,
+                                  onLongPress: (() -> Unit)? = null) {
     val colors = MaterialTheme.colorScheme
     val bestIndex = remember(results) { ShieldServerOrder.bestIndex(results) }
     val best = bestIndex?.let { results[it] }
@@ -996,7 +1040,8 @@ private fun ShieldSubscriptionRow(id: String, name: String, results: List<Long?>
     Surface(color = if (selected) colors.primaryContainer else colors.surfaceContainer,
         shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Row(Modifier.weight(1f).clickable(onClick = onOpen).heightIn(min = 60.dp),
+            Row(Modifier.weight(1f).combinedClickable(onClick = onOpen, onLongClick = onLongPress,
+                onLongClickLabel = if (onLongPress != null) "Удалить подписку" else null).heightIn(min = 60.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 ShieldRowIcon("subscription:" + id, "globe", Modifier.size(44.dp))
                 Spacer(Modifier.width(12.dp))
