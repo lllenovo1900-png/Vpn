@@ -111,8 +111,8 @@ s=re.sub(r'        boolean highQuality=.*?\n        worker.execute\(.*?\);\n', '
 s=s.replace("if(whisper!=null){whisper.close();whisper=null;}","")
 s=s[:s.index("    private void recognizeWhisper(")]+s[s.index("    private static AudioRecord openAudio("):]
 assert "WhisperEngine" not in s and "recognizeWhisper" not in s
-# Keep models outside device-protected storage. No microphone while device is locked.
-s=s.replace("app=context.getApplicationContext();","app=context.getApplicationContext().createCredentialProtectedStorageContext();")
+# Keep public speech models in app-private storage. Dictation is disabled while locked.
+
 (dest/"OfflineSpeech.java").write_text(s)
 (dest/"VoiceTiming.java").write_text((source/"VoiceTiming.java").read_text().replace("package app.pixelkeys.keyboard;","package helium314.keyboard.latin;"))
 (dest/"PixelVoicePermissionActivity.java").write_text("""package helium314.keyboard.latin;
