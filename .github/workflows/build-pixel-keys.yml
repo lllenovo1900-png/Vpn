@@ -33,7 +33,7 @@ jobs:
         working-directory: PixelKeys
         run: |
           mkdir -p /tmp/key-tests
-          javac -encoding UTF-8 -d /tmp/key-tests app/src/main/java/app/pixelkeys/keyboard/KeyModel.java app/src/main/java/app/pixelkeys/keyboard/WordIndex.java tests/KeyModelTest.java
+          javac -encoding UTF-8 -d /tmp/key-tests app/src/main/java/app/pixelkeys/keyboard/KeyModel.java app/src/main/java/app/pixelkeys/keyboard/WordIndex.java app/src/main/java/app/pixelkeys/keyboard/VoiceTiming.java tests/KeyModelTest.java
           java -cp /tmp/key-tests app.pixelkeys.keyboard.KeyModelTest
       - name: Generate synthetic speech test fixtures
         run: |
@@ -67,7 +67,7 @@ jobs:
           sha256sum output/PixelKeys.apk > output/SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: PixelKeys-v3.1.0-beta
+          name: PixelKeys-v3.1.1-beta
           path: output/
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
@@ -98,7 +98,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: PixelKeys-v3.1.0-beta
+          name: PixelKeys-v3.1.1-beta
           path: output
       - uses: actions/download-artifact@v4
         with:
