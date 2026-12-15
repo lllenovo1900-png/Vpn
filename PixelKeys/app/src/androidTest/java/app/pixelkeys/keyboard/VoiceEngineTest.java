@@ -30,7 +30,9 @@ public final class VoiceEngineTest extends Instrumentation {
                         byte[] bytes=input.readAllBytes();
                         short[] pcm=new short[bytes.length/2];
                         java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(pcm);
+                        long t=android.os.SystemClock.elapsedRealtime();
                         String text=engine.recognize(pcm,lang);
+                        report.putLong("whisper_ms_"+lang,android.os.SystemClock.elapsedRealtime()-t);
                         if(text.isBlank())throw new AssertionError("Whisper "+lang+" returned no words");
                         report.putString("whisper_"+lang,text);
                     }
