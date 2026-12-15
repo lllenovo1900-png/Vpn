@@ -160,6 +160,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
     var lastProbe by remember { mutableStateOf<Long?>(null) }
     var lastProbeAt by remember { mutableStateOf(0L) }
     var doctorOpen by rememberSaveable { mutableStateOf(false) }
+    var subscriptionReport by remember { mutableStateOf<String?>(null) }
     var networkMessage by remember { mutableStateOf("Ожидание сети") }
     var probeNow by remember { mutableStateOf(false) }
     var autoRecovery by remember { mutableStateOf(prefs.getBoolean("recovery", false)) }
@@ -471,7 +472,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
         lastProbe?.takeIf { lastProbeAt > 0L && SystemClock.elapsedRealtime() - lastProbeAt <= 360_000L })
     if (doctorOpen) {
         val report = listOf(
-            "Pixel Shield 6.1.3 beta",
+            "Pixel Shield 6.2.0 beta",
             "Android API: " + Build.VERSION.SDK_INT,
             "Ядро: Xray",
             "Состояние: " + health.label,
@@ -497,6 +498,21 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                 doctorOpen = false
             }) { Text("Копировать отчёт") } },
             dismissButton = { TextButton(onClick = { doctorOpen = false }) { Text("Закрыть") } })
+    }
+    subscriptionReport?.let { report ->
+        AlertDialog(onDismissRequest = { subscriptionReport = null },
+            title = { Text("Диагностика подписки") },
+            text = { Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(report)
+                Text("Это результат последнего обновления, а не проверка скорости VPN. Ссылки, токены и ID устройства не включаются в отчёт.",
+                    color = colors.onSurfaceVariant, fontSize = 12.sp)
+            } },
+            confirmButton = { TextButton(onClick = {
+                val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                cb.setPrimaryClip(android.content.ClipData.newPlainText("Shield subscription report", report))
+                subscriptionReport = null
+            }) { Text("Копировать") } },
+            dismissButton = { TextButton(onClick = { subscriptionReport = null }) { Text("Закрыть") } })
     }
     if (importOpen) {
         val normalized = remember(link) { if (link.length <= 4_000_000) com.v2ray.ang.handler.ShieldImport.normalize(link) else "" }
@@ -641,7 +657,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                     }
                 }
                 Spacer(Modifier.height(12.dp))
-                Text("Pixel Shield VPN · 6.1.3 beta", color = colors.onSurfaceVariant, fontSize = 12.sp)
+                Text("Pixel Shield VPN · 6.2.0 beta", color = colors.onSurfaceVariant, fontSize = 12.sp)
             }
         }
         return
@@ -766,7 +782,13 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                     TextButton(onClick = { groupDetails = false }) { Text("‹  Подписки") }
                     Text(if (activeGroup.isEmpty()) "Все подписки" else groupNames[activeGroup].orEmpty().ifBlank { "Подписка" }, fontSize = 28.sp, fontWeight = FontWeight.Bold)
                     Text("${profiles.size} профилей", color = colors.onSurfaceVariant)
-                    if (activeGroup.isNotEmpty()) TextButton(onClick = { openRename(activeGroup) }) { Text("Переименовать подписку") }
+                    if (activeGroup.isNotEmpty()) {
+                        TextButton(onClick = { openRename(activeGroup) }) { Text("Переименовать подписку") }
+                        TextButton(onClick = {
+                            subscriptionReport = com.v2ray.ang.handler.MmkvManager.decodeSettingsString("shield_sub_report_" + activeGroup)
+                                ?: "Нет сохранённого отчёта. Обновите эту подписку."
+                        }) { Text("Диагностика подписки") }
+                    }
                 }
                 item {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -788,8 +810,11 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                     }
                 }
                 item {
-                    OutlinedButton(onClick = { onAction(MainAction.UpdateSubscriptions) }, enabled = !scanBusy,
-                        modifier = Modifier.fillMaxWidth()) { Text("Обновить подписку") }
+                    OutlinedButton(onClick = {
+                        if (activeGroup.isNotEmpty()) model.updateSubscriptionsOnly(activeGroup)
+                        else onAction(MainAction.UpdateSubscriptions)
+                    }, enabled = !scanBusy,
+                        modifier = Modifier.fillMaxWidth()) { Text(if (activeGroup.isEmpty()) "Обновить все подписки" else "Обновить подписку") }
                     OutlinedTextField(value = serverSearch, onValueChange = { serverSearch = it },
                         modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("Поиск профиля") })
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -885,7 +910,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                         }
                         Column(Modifier.padding(start = 12.dp).weight(1f)) {
                             Text("Pixel Shield", fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                            Text("Личный VPN  ·  6.1.3 beta", color = colors.onSurfaceVariant, fontSize = 13.sp)
+                            Text("Личный VPN  ·  6.2.0 beta", color = colors.onSurfaceVariant, fontSize = 13.sp)
                         }
                     }
 
