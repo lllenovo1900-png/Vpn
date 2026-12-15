@@ -4,6 +4,16 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 
 class ShieldSubscriptionPolicyTest {
+    @Test fun denialAndRateLimitsDoNotTriggerSecondRequest() {
+        assertFalse(ShieldSubscriptionPolicy.shouldRetryDirect(403, null))
+        assertFalse(ShieldSubscriptionPolicy.shouldRetryDirect(429, null))
+        assertFalse(ShieldSubscriptionPolicy.shouldRetryDirect(null, "denied"))
+        assertTrue(ShieldSubscriptionPolicy.shouldRetryDirect(null, null))
+        assertTrue(ShieldSubscriptionPolicy.shouldRetryDirect(502, null))
+        assertTrue(ShieldSubscriptionPolicy.failure(403, true, "", false).contains("403"))
+        assertNotNull(ShieldSubscriptionPolicy.bodyReason("App not supported"))
+    }
+
     @Test fun optInHeaders() {
         assertTrue(ShieldSubscriptionPolicy.headers(null, "16", "Pixel").isEmpty())
         val result = ShieldSubscriptionPolicy.headers("0123456789abcdef", "16", "Pixel")
