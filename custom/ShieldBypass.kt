@@ -1,6 +1,7 @@
 package com.v2ray.ang.ui.mobile.main
 
 import android.content.Context
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -63,6 +64,7 @@ internal fun ShieldBypassScreen(
     var apps by remember { mutableStateOf<List<AppInfo>>(emptyList()) }
     var loadFailed by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    BackHandler(enabled = saving) {}
     LaunchedEffect(context) {
         try {
             apps = AppManagerUtil.loadNetworkAppList(context)
@@ -85,13 +87,13 @@ internal fun ShieldBypassScreen(
     val visible = remember(apps, missing, selected, query, selectedOnly, showSystem) {
         (apps + missing).filter { app ->
             (!selectedOnly || app.packageName in selected) &&
-            (showSystem || !app.isSystemApp || app.packageName in selected) &&
+            (showSystem || query.isNotBlank() || !app.isSystemApp || app.packageName in selected) &&
             (query.isBlank() || app.appName.contains(query, true) || app.packageName.contains(query, true))
         }
     }
     val requested = ShieldBypassPolicy.requested(selected.toSet(), context.packageName)
     val changed = requested != original && (selected.isNotEmpty() || original.enabled || original.directPackages.isNotEmpty())
-    Scaffold(containerColor = colors.background,
+    Scaffold(modifier = Modifier.shieldEnterMotion(), containerColor = colors.background,
         bottomBar = {
             Surface(color = colors.surfaceContainer) {
                 Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp),
