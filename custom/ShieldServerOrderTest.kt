@@ -4,6 +4,13 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 
 class ShieldServerOrderTest {
+    @Test fun hidesOnlyEmptyInternalPlaceholder() {
+        assertFalse(ShieldServerOrder.showGroup(true, 0, false))
+        assertTrue(ShieldServerOrder.showGroup(true, 1, false))
+        assertTrue(ShieldServerOrder.showGroup(true, 0, true))
+        assertTrue(ShieldServerOrder.showGroup(false, 0, false))
+    }
+
     @Test fun bestPingIgnoresFailuresAndUntestedProfiles() {
         assertEquals(3, ShieldServerOrder.bestIndex(listOf(null, -1L, 200L, 35L, 82L)))
         assertNull(ShieldServerOrder.bestIndex(listOf(null, -1L, -5L)))
