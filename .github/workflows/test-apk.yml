@@ -98,27 +98,39 @@ jobs:
               find("⚙ Настройки")
               screenshot("01-home")
               passed("Launch and render simplified home")
-              tap("Приложения без VPN")
-              find("Поиск приложения")
-              find("Выбрано: 0")
-              screenshot("01-direct-apps")
-              tap("‹ Назад")
-              find("Приложения без VPN")
-              passed("Open direct-app exceptions picker and return to home")
-              # The internal Default subscription is created by SettingsManager on a clean install.
-              # Check long-press opens confirmation and cancellation preserves it.
-              try:
-                  x,y = find("Default", timeout=5)
-              except AssertionError:
+              version_dump = adb("shell", "dumpsys", "package", PKG).decode(errors="replace")
+              version_match = re.search(r"versionCode=(\d+)", version_dump)
+              assert version_match, "APK version code missing"
+              version_code = int(version_match.group(1))
+              if version_code >= 791:
+                  tap("Приложения без VPN")
+                  find("Поиск приложения")
+                  find("Выбрано: 0")
+                  screenshot("01-direct-apps")
+                  tap("‹ Назад")
+                  find("Приложения без VPN")
+                  passed("Open direct-app exceptions picker and return to home")
+              if version_code >= 793:
                   adb("shell", "input", "swipe", "500", "1800", "500", "850", "400")
-                  x,y = find("Default")
-              adb("shell", "input", "swipe", str(x), str(y), str(x), str(y), "1000")
-              find("Удалить подписку?")
-              find("Удалить")
-              screenshot("01-subscription-delete")
-              tap("Отмена")
-              find("Default")
-              passed("Long-press opens deletion confirmation; cancel retains subscription")
+                  time.sleep(1)
+                  labels = [n.get("text") for n in nodes()]
+                  assert "Default" not in labels and "Отдельные профили" not in labels, "Empty internal group visible"
+                  screenshot("01-no-default")
+                  passed("Empty internal default is hidden from the home screen")
+                  adb("shell", "input", "swipe", "500", "850", "500", "1800", "400")
+              elif version_code >= 788:
+                  try:
+                      x,y = find("Default", timeout=5)
+                  except AssertionError:
+                      adb("shell", "input", "swipe", "500", "1800", "500", "850", "400")
+                      x,y = find("Default")
+                  adb("shell", "input", "swipe", str(x), str(y), str(x), str(y), "1000")
+                  find("Удалить подписку?")
+                  find("Удалить")
+                  screenshot("01-subscription-delete")
+                  tap("Отмена")
+                  find("Default")
+                  passed("Long-press opens deletion confirmation; cancel retains subscription")
               try:
                   find("+ Подписка", timeout=5)
               except AssertionError:
@@ -172,6 +184,30 @@ jobs:
               tap("‹ Главная")
               find("Мои подписки")
               passed("Return home")
+              if version_code >= 793:
+                  # Import one synthetic local profile without making any network request.
+                  tap("+ Подписка")
+                  tap("Личная ссылка / конфигурация")
+                  adb("shell", "input", "text", "vless://11111111-1111-4111-8111-111111111111@127.0.0.1:12345#ShieldSmoke")
+                  adb("shell", "input", "keyevent", "4")
+                  tap("Импорт")
+                  find("Отдельные профили")
+                  tap("‹ Главная")
+                  try:
+                      x,y = find("Отдельные профили", timeout=5)
+                  except AssertionError:
+                      adb("shell", "input", "swipe", "500", "1800", "500", "850", "400")
+                      x,y = find("Отдельные профили")
+                  adb("shell", "input", "swipe", str(x), str(y), str(x), str(y), "1000")
+                  find("Удалить подписку?")
+                  tap("Отмена")
+                  x,y = find("Отдельные профили")
+                  adb("shell", "input", "swipe", str(x), str(y), str(x), str(y), "1000")
+                  tap("Удалить")
+                  time.sleep(2)
+                  labels = [n.get("text") for n in nodes()]
+                  assert "Default" not in labels and "Отдельные профили" not in labels, "Deleted local profile group is still visible"
+                  passed("Local profile is visible, deletion is confirmed, empty default stays hidden")
           finally:
               logs = adb("logcat", "-d", "-b", "crash", check=False).decode(errors="replace")
               (OUT / "crash-log.txt").write_text(logs)
