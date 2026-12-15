@@ -1,0 +1,129 @@
+name: Build Pixel Keys APK
+
+on:
+  push:
+    branches: [pixel-keys]
+    paths: ['PixelKeys/**', '.github/workflows/build-pixel-keys.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-35 build-tools;35.0.0 platform-tools'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Test keyboard model
+        working-directory: PixelKeys
+        run: |
+          mkdir -p /tmp/key-tests
+          javac -encoding UTF-8 -d /tmp/key-tests app/src/main/java/app/pixelkeys/keyboard/KeyModel.java tests/KeyModelTest.java
+          java -cp /tmp/key-tests app.pixelkeys.keyboard.KeyModelTest
+      - name: Compile signed debug APK
+        working-directory: PixelKeys
+        run: gradle :app:assembleDebug --no-daemon --stacktrace
+      - name: Verify package and signing
+        run: |
+          mkdir -p output
+          cp PixelKeys/app/build/outputs/apk/debug/app-debug.apk output/PixelKeys.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose output/PixelKeys.apk
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging output/PixelKeys.apk | grep -q "name='app.pixelkeys.keyboard'"
+          sha256sum output/PixelKeys.apk > output/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PixelKeys-v0.1.0-beta
+          path: output/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PixelKeys-source
+          path: |
+            PixelKeys/settings.gradle
+            PixelKeys/build.gradle
+            PixelKeys/app/build.gradle
+            PixelKeys/app/src/
+            PixelKeys/tests/
+            PixelKeys/README.md
+  smoke:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: PixelKeys-v0.1.0-beta
+          path: output
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Prepare real IME UI test
+        run: |
+          cat > smoke.py <<'PY'
+          import subprocess,time,re,xml.etree.ElementTree as ET
+          from pathlib import Path
+          def adb(*args): return subprocess.check_output(["adb",*args],timeout=45)
+          def nodes():
+              adb("shell","uiautomator","dump","/sdcard/keys.xml")
+              return list(ET.fromstring(adb("shell","cat","/sdcard/keys.xml")).iter("node"))
+          def tap(label):
+              end=time.monotonic()+35
+              while time.monotonic()<end:
+                  for n in nodes():
+                      if label in (n.get("text"),n.get("content-desc")):
+                          b=list(map(int,re.findall(r"\d+",n.get("bounds",""))))
+                          if len(b)==4 and b[2]>b[0] and b[3]>b[1]:
+                              adb("shell","input","tap",str((b[0]+b[2])//2),str((b[1]+b[3])//2))
+                              time.sleep(.6)
+                              return
+                  time.sleep(1)
+              raise AssertionError("Missing: "+label)
+          Path("report").mkdir(exist_ok=True)
+          try:
+              adb("install","-g","output/PixelKeys.apk")
+              ime="app.pixelkeys.keyboard/.KeysService"
+              adb("shell","ime","enable",ime)
+              adb("shell","ime","set",ime)
+              adb("shell","am","start","-n","app.pixelkeys.keyboard/.SetupActivity")
+              tap("Напишите или продиктуйте текст")
+              tap("Переключить язык")
+              tap("q")
+              tap("w")
+              tap("e")
+              assert any(n.get("text")=="qwe" for n in nodes()),"IME did not commit text"
+              tap("Удалить")
+              assert any(n.get("text")=="qw" for n in nodes()),"IME did not delete"
+              assert any(n.get("content-desc")=="Голосовой ввод" for n in nodes()),"Microphone button missing"
+              print("PASS: system IME activated, English text committed, deletion worked, microphone button present")
+          finally:
+              Path("report/screen.png").write_bytes(adb("exec-out","screencap","-p"))
+              Path("report/logcat.txt").write_bytes(adb("logcat","-d","-t","3000"))
+          PY
+      - uses: reactivecircus/android-emulator-runner@v2.38.0
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          disable-animations: true
+          script: python3 smoke.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: PixelKeys-Android-test
+          path: report/
