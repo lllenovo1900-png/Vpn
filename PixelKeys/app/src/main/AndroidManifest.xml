@@ -3,6 +3,7 @@
     <uses-feature android:name="android.hardware.microphone" android:required="false"/>
     <application android:label="Pixel Keys" android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:icon="@drawable/ic_keys" android:allowBackup="false" android:supportsRtl="true">
+        <activity android:name=".VoiceActivity" android:exported="false"/>
         <activity android:name=".SetupActivity" android:exported="true">
             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
         </activity>
