@@ -1,9 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <uses-feature android:name="android.hardware.microphone" android:required="false"/>
-    <queries>
-        <intent><action android:name="android.speech.RecognitionService"/></intent>
-    </queries>
     <application android:label="Pixel Keys" android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:icon="@drawable/ic_keys" android:allowBackup="false" android:supportsRtl="true">
         <activity android:name=".SetupActivity" android:exported="true">
