@@ -1,0 +1,101 @@
+name: Build Pixel Keys Core v4
+on:
+  push:
+    branches: [pixel-keys-core-v4]
+    paths: ['PixelKeys/**', '.github/workflows/build-pixel-keys-core.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-37 build-tools;37.0.0 platform-tools ndk;28.0.13004108'
+      - name: Fetch pinned upstream and apply Pixel Keys skin
+        run: |
+          git clone --depth 1 --branch v4.2 https://github.com/HeliBorg/HeliBoard.git /tmp/heli
+          test "$(git -C /tmp/heli rev-parse --short=7 HEAD)" = 0c60dff
+          git -C /tmp/heli submodule update --init --recursive
+          python3 PixelKeys/scripts/patch-heliboard.py /tmp/heli
+          mkdir -p /tmp/heli/app/src/main/assets/voice /tmp/heli/app/src/main/assets/pixel_licenses
+          for pair in 'ru vosk-model-small-ru-0.22' 'en vosk-model-small-en-us-0.15'; do
+            read -r lang model <<< "$pair"
+            curl --fail --location --retry 4 --max-time 240 "https://alphacephei.com/vosk/models/$model.zip" -o "/tmp/heli/app/src/main/assets/voice/$lang.zip"
+            unzip -tq "/tmp/heli/app/src/main/assets/voice/$lang.zip"
+          done
+          curl --fail --location --retry 3 https://www.apache.org/licenses/LICENSE-2.0.txt -o /tmp/heli/app/src/main/assets/pixel_licenses/Vosk-Apache-2.0.txt
+          printf 'Pixel Keys based on HeliBoard v4.2 (GPL-3.0-only), AOSP (Apache-2.0). Voice: Vosk Android 0.3.75, Alpha Cephei small RU 0.22 and EN-US 0.15 (Apache-2.0).\nhttps://github.com/HeliBorg/HeliBoard\nhttps://alphacephei.com/vosk/models\n' > /tmp/heli/app/src/main/assets/pixel_licenses/NOTICE.txt
+      - name: Compile
+        working-directory: /tmp/heli
+        run: bash gradlew :app:assembleDebug --no-daemon --stacktrace
+      - name: Verify installable package
+        run: |
+          mkdir -p output
+          cp /tmp/heli/app/build/outputs/apk/debug/*.apk output/PixelKeysCore.apk
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose output/PixelKeysCore.apk
+          "$ANDROID_HOME/build-tools/37.0.0/aapt" dump badging output/PixelKeysCore.apk | grep "name='app.pixelkeys.keyboard.core'"
+          if "$ANDROID_HOME/build-tools/37.0.0/aapt" dump permissions output/PixelKeysCore.apk | grep -q 'android.permission.INTERNET'; then exit 1; fi
+          python3 - <<'PY'
+          import zipfile
+          with zipfile.ZipFile("output/PixelKeysCore.apk") as z:
+              for p in ("assets/voice/ru.zip","assets/voice/en.zip","assets/pixel_licenses/NOTICE.txt"):
+                  assert z.getinfo(p).file_size > 100, p
+              for abi in ("arm64-v8a","x86_64"):
+                  assert z.getinfo("lib/"+abi+"/libvosk.so").file_size > 10000
+          PY
+          sha256sum output/PixelKeysCore.apk > output/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PixelKeys-Core-v4-beta
+          path: output/
+          if-no-files-found: error
+      - name: Archive corresponding source and licenses
+        run: |
+          tar --exclude=.git --exclude=.gradle --exclude=build --exclude=.cxx --exclude=local.properties -czf PixelKeysCore-source.tar.gz -C /tmp/heli .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PixelKeys-Core-v4-source
+          path: PixelKeysCore-source.tar.gz
+  smoke:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: PixelKeys-Core-v4-beta
+          path: output
+      - run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2.38.0
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          script: |
+            adb install -g output/PixelKeysCore.apk
+            adb shell am start -W -n app.pixelkeys.keyboard.core/helium314.keyboard.settings.SettingsActivity
+            sleep 3
+            adb shell ime list -a -s
+            adb shell ime enable app.pixelkeys.keyboard.core/helium314.keyboard.latin.LatinIME
+            adb shell ime set app.pixelkeys.keyboard.core/helium314.keyboard.latin.LatinIME
+            adb shell settings get secure default_input_method | grep -F app.pixelkeys.keyboard.core/
+            adb exec-out screencap -p > core-settings.png
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: PixelKeys-Core-smoke
+          path: core-settings.png
