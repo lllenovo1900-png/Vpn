@@ -22,6 +22,10 @@ patch("app/build.gradle.kts",[
  ('applicationIdSuffix = ".debug"','// Pixel Keys package is fixed') if False else ('    // androidx','    implementation("com.alphacephei:vosk-android:0.3.75")\n    // androidx'),
  ('output.outputFileName = "HeliBoard_','output.outputFileName = "PixelKeys_')
 ])
+# Vosk uses JNA reflection/native bindings. Its desktop window helper is not used on Android.
+# Preserve native bindings and suppress only the documented desktop-only class reference.
+with (root/"app/proguard-rules.pro").open("a") as rules:
+    rules.write("\n# Pixel Keys offline speech / JNA Android\n-dontwarn java.awt.Component\n-keep class com.sun.jna.** { *; }\n-keep class org.vosk.** { *; }\n")
 # Keep debug signing and optimization but use a fixed, distinct package id.
 g=root/"app/build.gradle.kts";g.write_text(g.read_text().replace('applicationIdSuffix = ".debug"',''))
 patch(res+"donottranslate.xml",[
