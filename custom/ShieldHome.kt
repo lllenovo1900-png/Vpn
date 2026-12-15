@@ -56,6 +56,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -460,7 +461,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
         lastProbe?.takeIf { lastProbeAt > 0L && SystemClock.elapsedRealtime() - lastProbeAt <= 360_000L })
     if (doctorOpen) {
         val report = listOf(
-            "Pixel Shield 6.1.1 beta",
+            "Pixel Shield 6.1.2 beta",
             "Android API: " + Build.VERSION.SDK_INT,
             "Ядро: Xray",
             "Состояние: " + health.label,
@@ -630,7 +631,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                     }
                 }
                 Spacer(Modifier.height(12.dp))
-                Text("Pixel Shield VPN · 6.1.1 beta", color = colors.onSurfaceVariant, fontSize = 12.sp)
+                Text("Pixel Shield VPN · 6.1.2 beta", color = colors.onSurfaceVariant, fontSize = 12.sp)
             }
         }
         return
@@ -874,7 +875,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                         }
                         Column(Modifier.padding(start = 12.dp).weight(1f)) {
                             Text("Pixel Shield", fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                            Text("Личный VPN  ·  6.1.1 beta", color = colors.onSurfaceVariant, fontSize = 13.sp)
+                            Text("Личный VPN  ·  6.1.2 beta", color = colors.onSurfaceVariant, fontSize = 13.sp)
                         }
                     }
 
@@ -884,9 +885,18 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                     Text(if (running) health.label else "Подключитесь к своему серверу", color = colors.onSurfaceVariant, textAlign = TextAlign.Center)
                     Spacer(Modifier.height(18.dp))
                     val track = colors.outlineVariant
-                    val progress = if (running) ((elapsed ?: 0L) % 60L).toFloat() / 60f else 0f
+                    val progress = if (running) ((elapsed ?: 0L) % 60L).toInt() else 0
+                    val darkRing = colors.background.luminance() < .4f
+                    val ringPalette = remember(darkRing) {
+                        if (darkRing) listOf(Color(0xFF8AB4F8), Color(0xFF81C995), Color(0xFFFDD663),
+                            Color(0xFFF28B82), Color(0xFF8AB4F8))
+                        else listOf(Color(0xFF4285F4), Color(0xFF188038), Color(0xFFE5A000),
+                            Color(0xFFEA4335), Color(0xFF4285F4))
+                    }
+                    val ringActivation = animateFloatAsState(if (running) 1f else 0f,
+                        animationSpec = tween(320), label = "VPN gradient activation")
                     val halo = animateColorAsState(
-                        if (running) accent.copy(alpha = .22f) else colors.surfaceContainer,
+                        if (running) ringPalette.first().copy(alpha = .18f) else colors.surfaceContainer,
                         animationSpec = tween(280), label = "VPN halo")
                     val buttonColor = animateColorAsState(
                         if (running) colors.tertiaryContainer else colors.surfaceContainerHigh,
@@ -905,10 +915,23 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                             val stroke = 8.dp.toPx()
                             val inset = stroke / 2
                             val arcSize = Size(size.width - stroke, size.height - stroke)
-                            for (i in 0 until 60) {
-                                drawArc(color = if (running && i < (progress * 60).toInt()) accent else track,
-                                    startAngle = -90f + i * 6f, sweepAngle = 3.2f, useCenter = false,
-                                    topLeft = Offset(inset, inset), size = arcSize, style = Stroke(stroke, cap = StrokeCap.Round))
+                            val strength = ringActivation.value
+                            val gradient = Brush.sweepGradient(ringPalette, center = center)
+                            val arcStyle = Stroke(stroke, cap = StrokeCap.Round)
+                            // Clock starts at twelve. The gradient itself stays still;
+                            // only elapsed seconds and the short connect transition redraw it.
+                            rotate(-90f) {
+                                for (i in 0 until 60) {
+                                    val angle = i * 6f
+                                    drawArc(color = track, startAngle = angle, sweepAngle = 3.2f,
+                                        useCenter = false, topLeft = Offset(inset, inset), size = arcSize, style = arcStyle)
+                                    if (strength > 0f) {
+                                        val lit = i < progress
+                                        drawArc(brush = gradient, startAngle = angle, sweepAngle = 3.2f,
+                                            useCenter = false, topLeft = Offset(inset, inset), size = arcSize,
+                                            alpha = strength * if (lit) 1f else .32f, style = arcStyle)
+                                    }
+                                }
                             }
                         }
                         Button(onClick = {
