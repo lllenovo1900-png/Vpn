@@ -45,6 +45,9 @@ patch("app/src/main/AndroidManifest.xml",[
  ('android:allowBackup="true"','android:allowBackup="false"'),
  ('        <!-- Activities -->','        <!-- Activities -->\n        <activity android:name="helium314.keyboard.latin.PixelVoicePermissionActivity" android:exported="false" android:directBootAware="false" />')
 ])
+patch(java+"utils/ToolbarUtils.kt",[
+ ('val defaultPinnedToolbarPref = entries.filterNot { it == CLOSE_HISTORY }.joinToString(Separators.ENTRY) {\n    it.name + Separators.KV + false','val defaultPinnedToolbarPref = entries.filterNot { it == CLOSE_HISTORY }.joinToString(Separators.ENTRY) {\n    it.name + Separators.KV + (it == VOICE)')
+])
 patch(java+"InputAttributes.java",[
  ('|| !RichInputMethodManager.getInstance().isShortcutImeReady();','|| (editorInfo.imeOptions & EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0;')
 ])
@@ -67,7 +70,8 @@ patch(java+"LatinIME.java",[
     }
     private boolean pixelVoiceAllowed() {
         EditorInfo e=getCurrentInputEditorInfo();
-        if(e==null || !isInputViewShown() || getCurrentInputConnection()==null) return false;
+        android.os.UserManager um=getSystemService(android.os.UserManager.class);
+        if(um==null || !um.isUserUnlocked() || e==null || !isInputViewShown() || getCurrentInputConnection()==null) return false;
         int type=e.inputType, v=type & android.text.InputType.TYPE_MASK_VARIATION;
         return (type & android.text.InputType.TYPE_MASK_CLASS)==android.text.InputType.TYPE_CLASS_TEXT
             && v!=android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
@@ -79,7 +83,7 @@ patch(java+"LatinIME.java",[
         if (!pixelVoiceAllowed() || !mSettings.getCurrent().mShowsVoiceInputKey) return;
         if (pixelSession != null) { pixelSession.stop(); pixelToast("Распознавание…"); return; }
         if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)!=android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            startActivity(new Intent(this,PixelVoicePermissionActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            try { startActivity(new Intent(this,PixelVoicePermissionActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); } catch (RuntimeException ex) { pixelToast("Разрешите микрофон в настройках Android для Pixel Keys"); }
             return;
         }
         if (pixelVoice==null) pixelVoice=new OfflineSpeech(this);
@@ -95,7 +99,7 @@ patch(java+"LatinIME.java",[
         });
     }
 
-    public void onTextInput(@Nullable String rawText) {''')
+    public void onTextInput(@Nullable String rawText) {\n        pixelCancelVoice();''')
 ])
 # Vosk streaming implementation from Pixel Keys 3.1.1, without the slower batch Whisper path.
 source=ours/"app/src/main/java/app/pixelkeys/keyboard"
