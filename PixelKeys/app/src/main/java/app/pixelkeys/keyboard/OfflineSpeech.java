@@ -23,6 +23,8 @@ final class OfflineSpeech {
     private Model model;
     private WhisperEngine whisper;
     private String modelLanguage="";
+    private boolean autoEnd(){return app.getSharedPreferences("keys",Context.MODE_PRIVATE).getBoolean("voiceAutoEnd",true);}
+    private void reportTiming(long start,long duration,String engine){app.getSharedPreferences("voice_diagnostics",Context.MODE_PRIVATE).edit().putString("engine",engine).putLong("decodeMs",duration).putLong("readyMs",start).apply();}
     static final class Session {
         volatile boolean stop, cancel;
         volatile WhisperEngine decoder;
@@ -32,7 +34,7 @@ final class OfflineSpeech {
     OfflineSpeech(Context context){app=context.getApplicationContext();}
     Session start(String language,Callback cb){
         Session session=new Session();
-        boolean highQuality=app.getSharedPreferences("keys",Context.MODE_PRIVATE).getInt("voiceEngine",0)==0;
+        boolean highQuality=app.getSharedPreferences("keys",Context.MODE_PRIVATE).getInt("voiceEngine",1)==0;
         worker.execute(()->{if(highQuality)recognizeWhisper(session,language,cb);else recognize(session,language,cb);});
         return session;
     }
@@ -75,7 +77,7 @@ final class OfflineSpeech {
     private void post(Session s,Runnable r){main.post(()->{if(!s.cancel)r.run();});}
     private void recognize(Session s,String lang,Callback cb){
         AudioRecord audio=null;
-        String stage="модель";
+        String stage="модель";long requested=SystemClock.elapsedRealtime();
         try{
             if(s.stop){post(s,()->cb.result(""));return;}
             if(whisper!=null){whisper.close();whisper=null;}
@@ -88,10 +90,10 @@ final class OfflineSpeech {
             stage="микрофон";
             audio=openAudio(app);
             StringBuilder result=new StringBuilder();short[] samples=new short[1600];long started=SystemClock.elapsedRealtime(),lastUpdate=0,lastRead=started;
-            boolean signal=false;
+            boolean signal=false;VoiceTiming endpoint=new VoiceTiming();long lastCheck=0;boolean finishOnPause=autoEnd();long readyMs=0;
             try(Recognizer rec=new Recognizer(model,16000.0f)){
                 if(s.stop){post(s,()->cb.result(""));return;}
-                started=SystemClock.elapsedRealtime();lastRead=started;
+                started=SystemClock.elapsedRealtime();lastRead=started;readyMs=started-requested;
                 if(audio.getRecordingState()!=AudioRecord.RECORDSTATE_RECORDING)throw new IOException("Не удалось включить микрофон");
                 post(s,()->cb.status("Говорите… Нажмите ■ для завершения"));
                 while(!s.stop&&SystemClock.elapsedRealtime()-started<120000){
@@ -100,22 +102,26 @@ final class OfflineSpeech {
                     long now=SystemClock.elapsedRealtime();
                     if(n==0){if(now-lastRead>4000)throw new IOException("Микрофон не выдаёт аудио");Thread.sleep(10);continue;}
                     lastRead=now;
-                    if(android.os.Build.VERSION.SDK_INT>=29){
-                        android.media.AudioRecordingConfiguration cfg=audio.getActiveRecordingConfiguration();
+                    if(android.os.Build.VERSION.SDK_INT>=29&&now-lastCheck>=750){
+                        lastCheck=now;android.media.AudioRecordingConfiguration cfg=audio.getActiveRecordingConfiguration();
                         if(cfg!=null&&cfg.isClientSilenced())throw new IOException("Android заглушил микрофон. Попробуйте отдельное окно диктовки.");
                     }
                     int peak=0;for(int j=0;j<n;j++)peak=Math.max(peak,Math.abs((int)samples[j]));
                     if(peak>32)signal=true;
                     if(!signal&&now-started>8000)throw new IOException("Нет звукового сигнала. Проверьте системный переключатель микрофона или попробуйте отдельное окно диктовки.");
+                    boolean end=endpoint.update(peak,now);
                     if(rec.acceptWaveForm(samples,n))append(result,new JSONObject(rec.getResult()).optString("text"));
                     else if(SystemClock.elapsedRealtime()-lastUpdate>250){
                         lastUpdate=SystemClock.elapsedRealtime();
                         String preview=new JSONObject(rec.getPartialResult()).optString("partial");
                         String meter=" · "+Math.min(100,peak*100/6000)+"%";
-                        post(s,()->cb.status(preview.isEmpty()?"Говорите…"+meter:preview));
+                        String display=result.length()==0?preview:result.toString()+(preview.isEmpty()?"":" "+preview);
+                        post(s,()->cb.status(display.isEmpty()?"Говорите…"+meter:display));
                     }
+                    if(finishOnPause&&end)break;
                 }
-                if(!s.cancel)append(result,new JSONObject(rec.getFinalResult()).optString("text"));
+                long decoding=SystemClock.elapsedRealtime();
+                if(!s.cancel){append(result,new JSONObject(rec.getFinalResult()).optString("text"));reportTiming(readyMs,SystemClock.elapsedRealtime()-decoding,"Vosk");}
             }
             String text=result.toString();
             post(s,()->cb.result(text));
@@ -126,7 +132,7 @@ final class OfflineSpeech {
         finally{if(audio!=null){try{audio.stop();}catch(Exception ignored){}audio.release();}}
     }
     private void recognizeWhisper(Session s,String lang,Callback cb){
-        AudioRecord audio=null;
+        AudioRecord audio=null;long requested=SystemClock.elapsedRealtime();
         try{
             if(s.stop){post(s,()->cb.result(""));return;}
             if(model!=null){model.close();model=null;modelLanguage="";}
@@ -134,22 +140,25 @@ final class OfflineSpeech {
             if(whisper==null)whisper=new WhisperEngine(app);
             if(s.stop){post(s,()->cb.result(""));return;}
             audio=openAudio(app);
-            short[] captured=new short[16000*120],buffer=new short[1600];int count=0;
-            long started=SystemClock.elapsedRealtime(),lastRead=started,lastUpdate=0;
+            short[] captured=new short[16000*VoiceTiming.MAX_SECONDS],buffer=new short[1600];int count=0;
+            long started=SystemClock.elapsedRealtime(),lastRead=started,lastUpdate=0,lastCheck=0;
+            long readyMs=started-requested;VoiceTiming endpoint=new VoiceTiming();boolean finishOnPause=autoEnd();
             boolean signal=false;
             post(s,()->cb.status("Говорите… Нажмите ■ для распознавания"));
-            while(!s.stop&&count<captured.length&&SystemClock.elapsedRealtime()-started<120000){
+            while(!s.stop&&count<captured.length&&SystemClock.elapsedRealtime()-started<VoiceTiming.MAX_SECONDS*1000L){
                 int n=audio.read(buffer,0,Math.min(buffer.length,captured.length-count),AudioRecord.READ_NON_BLOCKING);
                 long now=SystemClock.elapsedRealtime();
                 if(n<0)throw new IOException("Ошибка записи: "+n);
                 if(n==0){if(now-lastRead>4000)throw new IOException("Микрофон не выдаёт аудио");Thread.sleep(10);continue;}
                 lastRead=now;
-                if(android.os.Build.VERSION.SDK_INT>=29){android.media.AudioRecordingConfiguration cfg=audio.getActiveRecordingConfiguration();if(cfg!=null&&cfg.isClientSilenced())throw new IOException("Android заглушил микрофон. Попробуйте отдельное окно диктовки.");}
+                if(android.os.Build.VERSION.SDK_INT>=29&&now-lastCheck>=750){lastCheck=now;android.media.AudioRecordingConfiguration cfg=audio.getActiveRecordingConfiguration();if(cfg!=null&&cfg.isClientSilenced())throw new IOException("Android заглушил микрофон. Попробуйте отдельное окно диктовки.");}
                 int peak=0;for(int i=0;i<n;i++)peak=Math.max(peak,Math.abs((int)buffer[i]));
                 if(peak>32)signal=true;
                 if(!signal&&now-started>8000)throw new IOException("Нет звукового сигнала");
                 System.arraycopy(buffer,0,captured,count,n);count+=n;
+                boolean end=endpoint.update(peak,now);
                 if(now-lastUpdate>250){lastUpdate=now;String info="Запись · "+(count/16000)+" с · "+Math.min(100,peak*100/6000)+"%";post(s,()->cb.status(info));}
+                if(finishOnPause&&end)break;
             }
             audio.stop();audio.release();audio=null;
             if(s.cancel)return;
@@ -157,7 +166,9 @@ final class OfflineSpeech {
             post(s,()->cb.status("Whisper распознаёт речь…"));
             s.decoder=whisper;
             if(s.cancel){s.decoder=null;return;}
-            String result=whisper.recognize(java.util.Arrays.copyOf(captured,count),lang);
+            long decoding=SystemClock.elapsedRealtime();
+            String result=whisper.recognize(VoiceTiming.trim(captured,count),lang);
+            if(!s.cancel)reportTiming(readyMs,SystemClock.elapsedRealtime()-decoding,"Whisper");
             s.decoder=null;
             post(s,()->cb.result(result));
         }catch(Exception|LinkageError e){
