@@ -109,7 +109,7 @@ public final class KeysService extends InputMethodService {
         key("◐","Сменить тему",1,specialColor,top,()->{cancelVoice();int theme=(prefs().getInt("theme",4)+1)%5;prefs().edit().putInt("theme",theme).apply();render();});
         key("↔","Разделить клавиатуру",1,specialColor,top,()->{cancelVoice();split=!split;prefs().edit().putBoolean("split",split).apply();render();});
         key("123","Цифровой ряд",1,specialColor,top,()->{cancelVoice();numberRow=!numberRow;prefs().edit().putBoolean("numberRow",numberRow).apply();render();});
-        mic=key(listening?"■":"🎙","Голосовой ввод",1,accentColor,top,()->{if(listening)stopVoice();else startVoice();});mic.setEnabled(!privateEditor);mic.setAlpha(privateEditor?.45f:1f);
+        mic=key(listening?"■":"🎙","Голосовой ввод",1,accentColor,top,()->{if(listening)stopVoice();else startVoice();});mic.setOnLongClickListener(v->{if(privateEditor)return false;cancelVoice();try{startActivity(new Intent(this,VoiceActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));}catch(Exception e){message("Откройте проверку микрофона в Pixel Keys.");}return true;});mic.setEnabled(!privateEditor);mic.setAlpha(privateEditor?.45f:1f);
         status=new TextView(this);status.setTextColor(textColor);status.setTextSize(13);status.setGravity(Gravity.CENTER);status.setPadding(0,dp(3),0,dp(3));status.setVisibility(listening?View.VISIBLE:View.GONE);if(listening)status.setText("Говорите…");panel.addView(status);
         if(!privateEditor&&prefs().getBoolean("suggestions",true)&&!symbols&&!emoji){
             LinearLayout words=row(true);
@@ -238,7 +238,7 @@ public final class KeysService extends InputMethodService {
             private boolean valid(){return token==generation&&visible&&!privateEditor&&listening;}
             public void status(String text){if(valid())voiceState(text);}
             public void result(String text){if(!valid())return;InputConnection c=getCurrentInputConnection();cancelVoice();if(!text.isBlank()&&c!=null)c.commitText(text,1);else message("Речь не распознана.");scheduleSuggestions();}
-            public void error(String text){if(valid()){cancelVoice();message(text);}}
+            public void error(String text){if(valid()){cancelVoice();if(status!=null){status.setVisibility(View.VISIBLE);status.setText(text+"\nУдерживайте микрофон для отдельной диктовки.");}message(text);}}
         });
     }
 }
