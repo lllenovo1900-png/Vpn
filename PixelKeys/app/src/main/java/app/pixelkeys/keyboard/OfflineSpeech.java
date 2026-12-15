@@ -34,7 +34,7 @@ final class OfflineSpeech {
     OfflineSpeech(Context context){app=context.getApplicationContext();}
     Session start(String language,Callback cb){
         Session session=new Session();
-        boolean highQuality=app.getSharedPreferences("keys",Context.MODE_PRIVATE).getInt("voiceEngine",1)==0;
+        boolean highQuality=app.getSharedPreferences("keys",Context.MODE_PRIVATE).getInt("voiceEngineV2",1)==0;
         worker.execute(()->{if(highQuality)recognizeWhisper(session,language,cb);else recognize(session,language,cb);});
         return session;
     }
