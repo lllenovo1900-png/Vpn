@@ -38,7 +38,7 @@ final class OfflineSpeech {
         if(f.isDirectory()){File[] children=f.listFiles();if(children!=null)for(File c:children)remove(c);}
         if(f.exists()&&!f.delete())throw new IOException("Cannot remove incomplete model");
     }
-    static File unpack(Context app,String lang) throws IOException {
+    static synchronized File unpack(Context app,String lang) throws IOException {
         if(!lang.equals("ru")&&!lang.equals("en"))throw new IOException("Invalid language");
         File root=new File(app.getNoBackupFilesDir(),"speech-v1-"+lang);
         File ready=new File(root,".complete");
@@ -72,6 +72,7 @@ final class OfflineSpeech {
     private void post(Session s,Runnable r){main.post(()->{if(!s.cancel)r.run();});}
     private void recognize(Session s,String lang,Callback cb){
         AudioRecord audio=null;
+        String stage="модель";
         try{
             if(s.stop)return;
             post(s,()->cb.status("Подготовка офлайн-модели…"));
@@ -80,33 +81,68 @@ final class OfflineSpeech {
                 model=new Model(unpack(app,lang).getAbsolutePath());modelLanguage=lang;
             }
             if(s.stop){post(s,()->cb.result(""));return;}
-            int min=AudioRecord.getMinBufferSize(16000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT);
-            if(min<=0)throw new IOException("Микрофон не поддерживает 16 кГц");
-            audio=new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION,16000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT,Math.max(min*2,6400));
-            if(audio.getState()!=AudioRecord.STATE_INITIALIZED)throw new IOException("Микрофон недоступен");
-            StringBuilder result=new StringBuilder();short[] samples=new short[1600];long started=SystemClock.elapsedRealtime(),lastUpdate=0;
+            stage="микрофон";
+            audio=openAudio(app);
+            StringBuilder result=new StringBuilder();short[] samples=new short[1600];long started=SystemClock.elapsedRealtime(),lastUpdate=0,lastRead=started;
+            boolean signal=false;
             try(Recognizer rec=new Recognizer(model,16000.0f)){
                 if(s.stop){post(s,()->cb.result(""));return;}
-                audio.startRecording();
+                started=SystemClock.elapsedRealtime();lastRead=started;
                 if(audio.getRecordingState()!=AudioRecord.RECORDSTATE_RECORDING)throw new IOException("Не удалось включить микрофон");
                 post(s,()->cb.status("Говорите… Нажмите ■ для завершения"));
                 while(!s.stop&&SystemClock.elapsedRealtime()-started<120000){
                     int n=audio.read(samples,0,samples.length,AudioRecord.READ_NON_BLOCKING);
                     if(n<0)throw new IOException("Ошибка записи: "+n);
-                    if(n==0){Thread.sleep(15);continue;}
+                    long now=SystemClock.elapsedRealtime();
+                    if(n==0){if(now-lastRead>4000)throw new IOException("Микрофон не выдаёт аудио");Thread.sleep(10);continue;}
+                    lastRead=now;
+                    if(android.os.Build.VERSION.SDK_INT>=29){
+                        android.media.AudioRecordingConfiguration cfg=audio.getActiveRecordingConfiguration();
+                        if(cfg!=null&&cfg.isClientSilenced())throw new IOException("Android заглушил микрофон. Попробуйте отдельное окно диктовки.");
+                    }
+                    int peak=0;for(int j=0;j<n;j++)peak=Math.max(peak,Math.abs((int)samples[j]));
+                    if(peak>32)signal=true;
+                    if(!signal&&now-started>8000)throw new IOException("Нет звукового сигнала. Проверьте системный переключатель микрофона или попробуйте отдельное окно диктовки.");
                     if(rec.acceptWaveForm(samples,n))append(result,new JSONObject(rec.getResult()).optString("text"));
                     else if(SystemClock.elapsedRealtime()-lastUpdate>250){
                         lastUpdate=SystemClock.elapsedRealtime();
                         String preview=new JSONObject(rec.getPartialResult()).optString("partial");
-                        post(s,()->cb.status(preview.isEmpty()?"Говорите…":preview));
+                        String meter=" · "+Math.min(100,peak*100/6000)+"%";
+                        post(s,()->cb.status(preview.isEmpty()?"Говорите…"+meter:preview));
                     }
                 }
                 if(!s.cancel)append(result,new JSONObject(rec.getFinalResult()).optString("text"));
             }
             String text=result.toString();
             post(s,()->cb.result(text));
-        }catch(Exception|LinkageError ex){post(s,()->cb.error("Офлайн-диктовка: "+(ex instanceof SecurityException?"нет доступа к микрофону":ex instanceof LinkageError?"голосовой модуль несовместим с устройством":ex instanceof IOException?ex.getMessage():"не удалось запустить модель")));}
+        }catch(Exception|LinkageError ex){
+            String detail=stage+": "+(ex instanceof SecurityException?"нет доступа к микрофону":ex instanceof LinkageError?"голосовой модуль несовместим с устройством":ex instanceof IOException?ex.getMessage():ex.getClass().getSimpleName());
+            post(s,()->cb.error("Офлайн-диктовка: "+detail));
+        }
         finally{if(audio!=null){try{audio.stop();}catch(Exception ignored){}audio.release();}}
+    }
+    private static AudioRecord openAudio(Context app) throws IOException {
+        android.media.AudioManager manager=app.getSystemService(android.media.AudioManager.class);
+        if(manager!=null&&manager.isMicrophoneMute())throw new IOException("Микрофон отключён в системе");
+        int min=AudioRecord.getMinBufferSize(16000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT);
+        if(min<=0)throw new IOException("Микрофон не поддерживает 16 кГц");
+        for(int source:new int[]{MediaRecorder.AudioSource.MIC,MediaRecorder.AudioSource.VOICE_RECOGNITION}){
+            AudioRecord candidate=null;boolean success=false;
+            try{
+                candidate=new AudioRecord.Builder().setAudioSource(source)
+                    .setAudioFormat(new AudioFormat.Builder().setSampleRate(16000).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_IN_MONO).build())
+                    .setBufferSizeInBytes(Math.max(min*2,16000)).build();
+                if(candidate.getState()!=AudioRecord.STATE_INITIALIZED)continue;
+                if(manager!=null){
+                    for(android.media.AudioDeviceInfo device:manager.getDevices(android.media.AudioManager.GET_DEVICES_INPUTS))
+                        if(device.getType()==android.media.AudioDeviceInfo.TYPE_BUILTIN_MIC){candidate.setPreferredDevice(device);break;}
+                }
+                candidate.startRecording();
+                if(candidate.getRecordingState()==AudioRecord.RECORDSTATE_RECORDING){success=true;return candidate;}
+            }catch(SecurityException ex){throw ex;}catch(IllegalArgumentException|IllegalStateException|UnsupportedOperationException ex){}
+            finally{if(!success&&candidate!=null){try{candidate.stop();}catch(Exception ignored){}candidate.release();}}
+        }
+        throw new IOException("Не удалось открыть встроенный микрофон");
     }
     private static void append(StringBuilder out,String text){if(!text.isBlank()){if(out.length()>0)out.append(' ');out.append(text.trim());}}
 }
