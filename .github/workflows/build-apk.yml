@@ -64,8 +64,10 @@ jobs:
           mkdir -p upstream/V2rayNG/app/src/test/java/com/v2ray/ang/ui/mobile/main/
           cp custom/ShieldPolicyTest.kt upstream/V2rayNG/app/src/test/java/com/v2ray/ang/ui/mobile/main/
           cp custom/ShieldImport.kt upstream/V2rayNG/app/src/main/java/com/v2ray/ang/handler/
+          cp custom/ShieldEnvelope.kt upstream/V2rayNG/app/src/main/java/com/v2ray/ang/handler/
           mkdir -p upstream/V2rayNG/app/src/test/java/com/v2ray/ang/handler/
           cp custom/ShieldImportTest.kt upstream/V2rayNG/app/src/test/java/com/v2ray/ang/handler/
+          cp custom/ShieldEnvelopeTest.kt upstream/V2rayNG/app/src/test/java/com/v2ray/ang/handler/
           cp custom/ShieldSubscriptionPolicy.kt upstream/V2rayNG/app/src/main/java/com/v2ray/ang/handler/
           cp custom/ShieldSubscriptionMutation.kt upstream/V2rayNG/app/src/main/java/com/v2ray/ang/handler/
           cp custom/ShieldSubscriptionPolicyTest.kt upstream/V2rayNG/app/src/test/java/com/v2ray/ang/handler/
@@ -287,11 +289,10 @@ jobs:
                       }''')
           s = replace_once(s, '            val captureUsageInfo: (Headers) -> Unit = { headers ->', '''            val captureUsageInfo: (Headers) -> Unit = { headers ->
                           denial = ShieldSubscriptionPolicy.reason(headers["x-hwid-not-supported"],
-                              headers["x-hwid-max-devices-reached"]?.takeIf { it.equals("true", true) || it == "1" }
-                                  ?: headers["x-hwid-limit"], hwidSent, redirected, it.subscription.shieldDeviceId != null)''')
+                              headers["x-hwid-max-devices-reached"], hwidSent, redirected, it.subscription.shieldDeviceId != null)''')
           assert s.count('requestHeaders = requestHeaders') == 2
           s = s.replace('requestHeaders = requestHeaders', 'shieldDeviceHeaders = deviceHeaders,\n                        shieldAllowRedirect = it.subscription.shieldAllowRedirect,\n                        shieldRequestTrace = trace,\n                        requestHeaders = requestHeaders')
-          s = replace_once(s, '            if (configText.isEmpty()) {\n                configText = try', '            if (configText.isEmpty() && denial == null) {\n                configText = try')
+          s = replace_once(s, '            if (configText.isEmpty()) {\n                configText = try', '            if (configText.isEmpty() && ShieldSubscriptionPolicy.shouldRetryDirect(responseCode, denial)) {\n                configText = try')
           s = replace_once(s, '            val count = parseConfigViaSub(configText, it.guid, false)\n            if (count > 0) {\n                it.subscription.lastUpdated = System.currentTimeMillis()\n                // Replaced on every successful update so the box disappears if the panel stops sending the headers.\n                it.subscription.usageInfo = usageInfo\n                MmkvManager.encodeSubscription(it.guid, it.subscription)\n                LogUtil.i(AppConfig.TAG, "Subscription updated: ${it.subscription.remarks}, $count configs")\n                return SubscriptionUpdateResult(\n                    configCount = count,\n                    successCount = 1\n                )\n            } else {\n                // Got response but no valid configs parsed\n                return SubscriptionUpdateResult(failureCount = 1)\n            }', '''            return ShieldSubscriptionMutation.locked {
                           val current = MmkvManager.decodeSubscription(it.guid)
                               ?: return@locked SubscriptionUpdateResult(skipCount = 1)
@@ -303,15 +304,15 @@ jobs:
                               current.usageInfo = usageInfo
                               MmkvManager.encodeSubscription(it.guid, current)
                               SubscriptionUpdateResult(configCount = count, successCount = 1)
-                          } else SubscriptionUpdateResult(failureCount = 1)
+                          } else SubscriptionUpdateResult(failureCount = 1,
+                              failureReason = ShieldSubscriptionPolicy.failure(responseCode, hwidSent,
+                                  ShieldEnvelope.format(ShieldEnvelope.prepare(configText)), true))
                       }''')
           anchor = '            if (configText.isEmpty()) {\n                return SubscriptionUpdateResult(failureCount = 1)\n            }'
-          s = replace_once(s, anchor, '''            val refusal = denial ?: ShieldSubscriptionPolicy.bodyReason(configText)
-                          ?: ShieldSubscriptionPolicy.bodyReason(Utils.decode(configText).orEmpty())
+          s = replace_once(s, anchor, '''            val refusal = denial ?: ShieldSubscriptionPolicy.bodyReason(ShieldEnvelope.prepare(configText))
                       if (refusal != null) return SubscriptionUpdateResult(failureCount = 1, failureReason = refusal)
-                      if (configText.isEmpty() && responseCode != null) return SubscriptionUpdateResult(
-                          failureCount = 1, failureReason = "Ответ провайдера HTTP $responseCode. HWID: " +
-                              if (hwidSent) "отправлен." else "не отправлен.")
+                      if (configText.isEmpty()) return SubscriptionUpdateResult(
+                          failureCount = 1, failureReason = ShieldSubscriptionPolicy.failure(responseCode, hwidSent, "", false))
           ''' + anchor)
           s = replace_once(s, '            // Apply filter\n            if (subItem', '            if (ShieldSubscriptionPolicy.placeholder(config.remarks) != null) return null\n            // Apply filter\n            if (subItem')
           configs.write_text(s)
@@ -353,6 +354,34 @@ jobs:
                                   return@withContext
                               }''')
           vm.write_text(s)
+          # Open subscription envelopes, preserving encryption and transport fields.
+          s = configs.read_text()
+          s = replace_once(s, '    fun importBatchConfig(server: String?, subid: String, append: Boolean): Pair<Int, Int> {', '''    fun importBatchConfig(rawServer: String?, subid: String, append: Boolean): Pair<Int, Int> {
+              val server = ShieldEnvelope.prepare(rawServer)
+              if (server.length > ShieldEnvelope.MAX_CHARS) return 0 to 0''')
+          s = replace_once(s, '    private fun parseConfigViaSub(server: String?, subid: String, append: Boolean): Int {', '''    private fun parseConfigViaSub(rawServer: String?, subid: String, append: Boolean): Int {
+              val server = ShieldEnvelope.prepare(rawServer)
+              if (server.length > ShieldEnvelope.MAX_CHARS) return 0''')
+          # Keep only safe, generated status text locally, not response bodies or URLs.
+          s = replace_once(s, '    fun updateConfigViaSub(it: SubscriptionCache): SubscriptionUpdateResult {', '''    fun updateConfigViaSub(it: SubscriptionCache): SubscriptionUpdateResult {
+              val result = updateShieldSubscriptionInternal(it)
+              val report = when {
+                  result.configCount > 0 -> "Успешно загружено серверов: " + result.configCount
+                  result.skipCount > 0 -> "Обновление пропущено: подписка отключена или удалена."
+                  else -> result.failureReason ?: "Не удалось обновить подписку. Проверьте адрес и параметры поставщика."
+              }
+              if (MmkvManager.decodeSubscription(it.guid) != null)
+                  MmkvManager.encodeSettings("shield_sub_report_" + it.guid, report)
+              return result
+          }
+
+          private fun updateShieldSubscriptionInternal(it: SubscriptionCache): SubscriptionUpdateResult {''')
+          configs.write_text(s)
+          vless = root / 'src/main/java/com/v2ray/ang/fmt/VlessFmt.kt'
+          s = vless.read_text()
+          s = replace_once(s, '        if (uri.rawQuery.isNullOrEmpty()) return null\n        val queryParam = getQueryParam(uri)', '''        if (uri.idnHost.isNullOrBlank() || uri.port !in 1..65535 || uri.userInfo.isNullOrBlank()) return null
+                  val queryParam = if (uri.rawQuery.isNullOrEmpty()) emptyMap() else getQueryParam(uri)''')
+          vless.write_text(s)
           # Scanner: keep UI and Activity result on the main thread; avoid
           # SurfaceView/transparent overlay incompatibilities and stale camera binds.
           scanner = root / 'src/main/java/com/v2ray/ang/ui/mobile/ScannerActivity.kt'
@@ -647,8 +676,8 @@ jobs:
           manifest.write_text(s.replace('android:icon="@mipmap/ic_launcher"', 'android:icon="@drawable/shield_legacy"'))
           gradle = root / 'build.gradle.kts'
           s = gradle.read_text()
-          s = re.sub(r'versionCode = 766\b', 'versionCode = 793', s)
-          s = s.replace('versionName = "2.4.6"', 'versionName = "6.1.3-beta.1"')
+          s = re.sub(r'versionCode = 766\b', 'versionCode = 794', s)
+          s = s.replace('versionName = "2.4.6"', 'versionName = "6.2.0-beta.1"')
           s = replace_once(s, 'dependencies {', 'dependencies {\n    implementation("org.yaml:snakeyaml:2.7")\n    implementation("com.journeyapps:zxing-android-embedded:4.3.0")')
           gradle.write_text(s)
           PY
@@ -657,7 +686,7 @@ jobs:
         run: |
           echo "sdk.dir=$ANDROID_HOME" > local.properties
           chmod +x gradlew
-          ./gradlew :app:testFdroidDebugUnitTest --tests "*ShieldPolicyTest" --tests "*ShieldImportTest" --tests "*ShieldSubscriptionPolicyTest" --tests "*ShieldQrTest" --tests "*ShieldEngineTest" --tests "*ShieldServerOrderTest" --tests "*ShieldPingPolicyTest" --tests "*ShieldBypassPolicyTest" -PNDK_VERSION="$NDK_VERSION" --no-daemon
+          ./gradlew :app:testFdroidDebugUnitTest --tests "*ShieldPolicyTest" --tests "*ShieldImportTest" --tests "*ShieldEnvelopeTest" --tests "*ShieldSubscriptionPolicyTest" --tests "*ShieldQrTest" --tests "*ShieldEngineTest" --tests "*ShieldServerOrderTest" --tests "*ShieldPingPolicyTest" --tests "*ShieldBypassPolicyTest" -PNDK_VERSION="$NDK_VERSION" --no-daemon
           ./gradlew :app:assembleFdroidDebug -PNDK_VERSION="$NDK_VERSION" --no-daemon
       - name: Collect APK
         run: |
@@ -672,13 +701,13 @@ jobs:
           "$tools/apksigner" verify --verbose output/PixelShieldVPN.apk
           "$tools/aapt" dump badging output/PixelShieldVPN.apk | sed -n '1p'
           "$tools/aapt" dump badging output/PixelShieldVPN.apk | grep -q "name='app.pixelshield.vpn.fdroid'"
-          "$tools/aapt" dump badging output/PixelShieldVPN.apk | grep -q "versionName='6.1.3-beta.1'"
+          "$tools/aapt" dump badging output/PixelShieldVPN.apk | grep -q "versionName='6.2.0-beta.1'"
           "$tools/aapt" dump xmltree output/PixelShieldVPN.apk AndroidManifest.xml > /tmp/shield-manifest.txt
           grep -q 'com.journeyapps.barcodescanner.CaptureActivity' /tmp/shield-manifest.txt
           grep -q 'android.permission.CAMERA' /tmp/shield-manifest.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: PixelShieldVPN-v6.1.3-beta
+          name: PixelShieldVPN-v6.2.0-beta
           path: output/
           if-no-files-found: error
       - name: Collect and verify ARM64 edition
@@ -692,7 +721,7 @@ jobs:
           sha256sum output-arm64/PixelShieldVPN-arm64.apk > output-arm64/SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: PixelShieldVPN-v6.1.3-beta-arm64
+          name: PixelShieldVPN-v6.2.0-beta-arm64
           path: output-arm64/
           if-no-files-found: error
       - name: Archive modified upstream source
@@ -700,5 +729,5 @@ jobs:
           tar --exclude=.git --exclude=build --exclude=.gradle -czf PixelShield-source.tar.gz upstream
       - uses: actions/upload-artifact@v4
         with:
-          name: PixelShield-source-v6.1.3-beta
+          name: PixelShield-source-v6.2.0-beta
           path: PixelShield-source.tar.gz
