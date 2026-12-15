@@ -102,7 +102,7 @@ private fun clock(seconds: Long): String = String.format(Locale.ROOT, "%02d:%02d
 
 // A short, one-shot transition. Compose respects Android's animator duration scale.
 @Composable
-private fun Modifier.shieldEnterMotion(): Modifier {
+internal fun Modifier.shieldEnterMotion(): Modifier {
     var entered by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { entered = true }
     val fraction = animateFloatAsState(if (entered) 1f else 0f,
@@ -133,6 +133,8 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
     var groupDetails by rememberSaveable { mutableStateOf(false) }
     var settings by rememberSaveable { mutableStateOf(false) }
     var appearance by rememberSaveable { mutableStateOf(false) }
+    var directApps by rememberSaveable { mutableStateOf(false) }
+    var bypassConfig by remember { mutableStateOf(readShieldBypass()) }
     var lastToggle by remember { mutableStateOf(-10000L) }
     var transitionUntil by remember { mutableStateOf(0L) }
     var transitionPending by remember { mutableStateOf(false) }
@@ -143,6 +145,11 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
         }
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            bypassConfig = withContext(Dispatchers.IO) { readShieldBypass() }
+        }
+    }
     val prefs = remember(context) { context.getSharedPreferences("shield_brain", Context.MODE_PRIVATE) }
     var mode by remember { mutableStateOf(runCatching {
         ShieldMode.valueOf(prefs.getString("mode_v5", "INTELLIGENCE") ?: "INTELLIGENCE")
@@ -430,8 +437,9 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
         }
     }
 
-    BackHandler(enabled = appearance || servers || settings || doctorOpen) {
+    BackHandler(enabled = appearance || servers || settings || doctorOpen || directApps) {
         if (doctorOpen) doctorOpen = false
+        else if (directApps) directApps = false
         else if (appearance) appearance = false
         else if (advancedServers) advancedServers = false
         else if (servers && groupDetails) groupDetails = false
@@ -452,7 +460,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
         lastProbe?.takeIf { lastProbeAt > 0L && SystemClock.elapsedRealtime() - lastProbeAt <= 360_000L })
     if (doctorOpen) {
         val report = listOf(
-            "Pixel Shield 6.1.0 beta",
+            "Pixel Shield 6.1.1 beta",
             "Android API: " + Build.VERSION.SDK_INT,
             "Ядро: Xray",
             "Состояние: " + health.label,
@@ -546,6 +554,19 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
             }) { Text("Импорт") } },
             dismissButton = { TextButton(onClick = closeImport) { Text("Отмена") } })
     }
+    if (directApps) {
+        ShieldBypassScreen(context = context, running = running, busy = scanBusy || transitionPending,
+            onBack = { directApps = false },
+            onSaved = { saved ->
+                bypassConfig = saved
+                directApps = false
+                if (model.uiState.value.isRunning) {
+                    com.v2ray.ang.core.LauncherManager.restartService(context)
+                }
+                android.widget.Toast.makeText(context, "Исключения сохранены", android.widget.Toast.LENGTH_SHORT).show()
+            })
+        return
+    }
     if (appearance) {
         ShieldAppearance { appearance = false }
         return
@@ -568,7 +589,9 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                 Spacer(Modifier.height(8.dp))
                 ShieldCard("Постоянный VPN", "Системная блокировка соединений без VPN", "Android") { context.startActivity(Intent(Settings.ACTION_VPN_SETTINGS)) }
                 Spacer(Modifier.height(8.dp))
-                ShieldCard("Раздельное туннелирование", "Выбор приложений для VPN", "Открыть") { onNavigate(MainDestination.PerAppProxy) }
+                ShieldCard("Приложения без VPN", "Выбранные приложения подключаются напрямую", "Открыть") { directApps = true }
+                Spacer(Modifier.height(8.dp))
+                ShieldCard("Расширенное разделение трафика", "Выбор режима и списков приложений", "Открыть") { onNavigate(MainDestination.PerAppProxy) }
                 Spacer(Modifier.height(8.dp))
                 ShieldCard("Маршрутизация", "Правила подключения", "Открыть") { onNavigate(MainDestination.Routing) }
                 Spacer(Modifier.height(8.dp))
@@ -607,7 +630,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                     }
                 }
                 Spacer(Modifier.height(12.dp))
-                Text("Pixel Shield VPN · 6.1.0 beta", color = colors.onSurfaceVariant, fontSize = 12.sp)
+                Text("Pixel Shield VPN · 6.1.1 beta", color = colors.onSurfaceVariant, fontSize = 12.sp)
             }
         }
         return
@@ -851,7 +874,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                         }
                         Column(Modifier.padding(start = 12.dp).weight(1f)) {
                             Text("Pixel Shield", fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                            Text("Личный VPN  ·  6.1.0 beta", color = colors.onSurfaceVariant, fontSize = 13.sp)
+                            Text("Личный VPN  ·  6.1.1 beta", color = colors.onSurfaceVariant, fontSize = 13.sp)
                         }
                     }
 
@@ -925,6 +948,26 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                 }
             }
             item {
+                val count = (bypassConfig.directPackages - context.packageName).size
+                Surface(shape = RoundedCornerShape(24.dp), color = colors.surfaceContainer,
+                    modifier = Modifier.fillMaxWidth().clickable { directApps = true }) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        ShieldRowIcon("direct-apps", "apps", Modifier.size(40.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("Приложения без VPN", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                            Text(when {
+                                bypassConfig.selectiveProxy -> "Выборочный режим VPN"
+                                !bypassConfig.enabled || count == 0 -> "Нет исключений"
+                                else -> "Напрямую: $count"
+                            }, color = colors.onSurfaceVariant, fontSize = 12.sp)
+                        }
+                        Text("›", fontSize = 24.sp, color = colors.onSurfaceVariant)
+                    }
+                }
+            }
+            item {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("Мои подписки", fontWeight = FontWeight.SemiBold, fontSize = 20.sp,
@@ -993,6 +1036,13 @@ private fun ShieldRowIcon(key: String, kind: String, modifier: Modifier = Modifi
                     drawCircle(fg, radius = w * .42f, style = Stroke(stroke))
                     drawOval(fg, topLeft = Offset(w * .29f, h * .08f), size = Size(w * .42f, h * .84f), style = Stroke(stroke))
                     drawLine(fg, Offset(w * .1f, h * .5f), Offset(w * .9f, h * .5f), stroke)
+                }
+                "apps" -> {
+                    for (x in 0..1) for (y in 0..1) {
+                        drawRoundRect(fg, topLeft = Offset(w * (.11f + x * .44f), h * (.11f + y * .44f)),
+                            size = Size(w * .34f, h * .34f),
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(w * .08f))
+                    }
                 }
                 "qr" -> {
                     val unit = w / 7f
