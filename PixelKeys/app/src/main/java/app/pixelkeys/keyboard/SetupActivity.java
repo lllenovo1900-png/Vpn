@@ -31,7 +31,7 @@ public final class SetupActivity extends Activity {
         root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(dp(24),dp(44),dp(24),dp(32));scroll.addView(root);
         setContentView(scroll);
         addText("Pixel Keys",34,true);
-        addText("Клавиатура для Android · 2.0 beta",16,false);
+        addText("Клавиатура для Android · 3.0 beta",16,false);
         addText("Настройка",23,true);
         addButton("1. Включить клавиатуру",()->startActivity(new Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)),true);
         addButton("2. Выбрать Pixel Keys",()->getSystemService(InputMethodManager.class).showInputMethodPicker(),false);
@@ -50,15 +50,14 @@ public final class SetupActivity extends Activity {
         toggle("Вибрация клавиш","haptic",true);
         toggle("Звук клавиш","sound",false);
         toggle("Автоматическая заглавная буква","autoCaps",true);
+        toggle("Подсказки слов (офлайн)","suggestions",true);
         toggle("Пробел после ! и ?","autoSpace",false);
         toggle("Дополнительные символы при удержании","longPress",true);
         addText("Голосовой ввод",23,true);
         status=addText("",15,false);
         addButton("Разрешить микрофон",()->requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},10),true);
         choice("Язык диктовки","voiceLanguage",new String[]{"Язык клавиатуры","Русский","English"},0);
-        choice("Распознавание","voiceMode",new String[]{"Только на устройстве","Системная служба (может использовать интернет)","Офлайн, затем системная служба"},0);
-        addText("Для системного распознавания может потребоваться интернет и установленная служба речи. Выбор второго или третьего варианта разрешает этой службе обрабатывать аудио. Pixel Keys не хранит текст ввода и не имеет собственного сетевого разрешения.",15,false);
-        addButton("Настройки системной речи",()->{try{startActivity(new Intent(android.provider.Settings.ACTION_VOICE_INPUT_SETTINGS));}catch(Exception e){Toast.makeText(this,"Откройте настройки языка и ввода Android.",Toast.LENGTH_LONG).show();}},false);
+        addText("Встроенные русская и английская модели. Интернет и служба Google не нужны. При первом запуске модель распаковывается в память устройства. Нажмите микрофон, говорите, затем нажмите ■ для вставки текста. Записи и история ввода не сохраняются.",15,false);
         addButton("Сбросить размеры",()->{getSharedPreferences("keys",MODE_PRIVATE).edit().remove("height").remove("font").remove("radius").apply();recreate();},false);
     }
     private void toggle(String title,String id,boolean fallback){
