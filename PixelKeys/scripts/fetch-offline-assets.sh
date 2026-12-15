@@ -23,3 +23,13 @@ https://github.com/hermitdave/FrequencyWords/tree/525f9b560de45753a5ea01069454e7
 CC BY-SA 4.0, original 50k lists included unmodified. https://creativecommons.org/licenses/by-sa/4.0/
 TXT
 sha256sum "$assets"/voice/*.zip "$assets"/words/*.txt
+
+# CPU-optimized multilingual Whisper, bundled at build time.
+fetch https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin "$assets/voice/whisper-base-q5_1.bin"
+test "$(wc -c < "$assets/voice/whisper-base-q5_1.bin")" -gt 40000000
+mkdir -p app/src/main/cpp/whisper
+fetch https://github.com/ggml-org/whisper.cpp/archive/refs/tags/v1.7.6.tar.gz /tmp/pixel-whisper-src.tar.gz
+tar -xzf /tmp/pixel-whisper-src.tar.gz --strip-components=1 -C app/src/main/cpp/whisper
+cp app/src/main/cpp/whisper/LICENSE "$assets/licenses/whisper-MIT.txt"
+printf '\nWhisper.cpp v1.7.6 / OpenAI Whisper base multilingual q5_1, MIT license.\nhttps://github.com/ggml-org/whisper.cpp\nhttps://huggingface.co/ggerganov/whisper.cpp\n' >> "$assets/licenses/ATTRIBUTION.txt"
+sha256sum "$assets/voice/whisper-base-q5_1.bin"
