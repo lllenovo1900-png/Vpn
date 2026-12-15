@@ -20,13 +20,25 @@ jobs:
           java-version: '21'
       - uses: android-actions/setup-android@v3
         with:
-          packages: 'platforms;android-37 build-tools;37.0.0 platform-tools ndk;28.0.13004108'
+          cmdline-tools-version: '14742923'
+          packages: 'platforms;android-37.1 build-tools;37.0.0 platform-tools'
+          log-accepted-android-sdk-licenses: false
+      - name: Install native compiler
+        run: sdkmanager --install 'ndk;28.0.13004108'
       - name: Fetch pinned upstream and apply Pixel Keys skin
         run: |
           git clone --depth 1 --branch v4.2 https://github.com/HeliBorg/HeliBoard.git /tmp/heli
-          test "$(git -C /tmp/heli rev-parse --short=7 HEAD)" = 0c60dff
+          git -C /tmp/heli rev-parse HEAD
+          test "$(git -C /tmp/heli describe --tags --exact-match HEAD)" = v4.2
           git -C /tmp/heli submodule update --init --recursive
           python3 PixelKeys/scripts/patch-heliboard.py /tmp/heli
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('/tmp/heli/app/build.gradle.kts')
+          s=p.read_text()
+          assert s.count('compileSdk = 37') == 1
+          p.write_text(s.replace('compileSdk = 37', 'compileSdk { version = release(37) { minorApiLevel = 1 } }'))
+          PY
           mkdir -p /tmp/heli/app/src/main/assets/voice /tmp/heli/app/src/main/assets/pixel_licenses
           for pair in 'ru vosk-model-small-ru-0.22' 'en vosk-model-small-en-us-0.15'; do
             read -r lang model <<< "$pair"
