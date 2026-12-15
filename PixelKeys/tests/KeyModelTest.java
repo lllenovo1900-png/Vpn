@@ -14,6 +14,12 @@ public final class KeyModelTest {
         WordIndex words=new WordIndex(new java.io.StringReader("привет 100\nприветствие 50\nпривычка 20\nпока 10\n"));
         if(!java.util.Arrays.equals(words.suggest("Прив"),new String[]{"Привет","Приветствие","Привычка"}))throw new AssertionError("frequency-ranked prefix");
         if(!WordIndex.prefix("Добрый прив").equals("прив")||!WordIndex.prefix("слово ").isEmpty())throw new AssertionError("prefix boundaries");
+        VoiceTiming timing=new VoiceTiming();
+        if(timing.update(0,0)||timing.update(300,100)||timing.update(300,200)||timing.update(300,400)||timing.update(0,2100)||!timing.update(0,2200))throw new AssertionError("speech pause timing");
+        short[] silence=new short[16000*3];
+        java.util.Arrays.fill(silence,16000,24000,(short)500);
+        short[] trimmed=VoiceTiming.trim(silence,silence.length);
+        if(trimmed.length!=17600||trimmed[4800]!=500)throw new AssertionError("trim with context");
         System.out.println("PASS: RU/EN alphabets, shift and private fields");
     }
 }
