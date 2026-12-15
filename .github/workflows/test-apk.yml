@@ -98,6 +98,24 @@ jobs:
               find("⚙ Настройки")
               screenshot("01-home")
               passed("Launch and render simplified home")
+              # The internal Default subscription is created by SettingsManager on a clean install.
+              # Check long-press opens confirmation and cancellation preserves it.
+              try:
+                  x,y = find("Default", timeout=5)
+              except AssertionError:
+                  adb("shell", "input", "swipe", "500", "1800", "500", "850", "400")
+                  x,y = find("Default")
+              adb("shell", "input", "swipe", str(x), str(y), str(x), str(y), "1000")
+              find("Удалить подписку?")
+              find("Удалить")
+              screenshot("01-subscription-delete")
+              tap("Отмена")
+              find("Default")
+              passed("Long-press opens deletion confirmation; cancel retains subscription")
+              try:
+                  find("+ Подписка", timeout=5)
+              except AssertionError:
+                  adb("shell", "input", "swipe", "500", "850", "500", "1800", "400")
               tap("+ Подписка")
               find("Добавить подключение")
               tap("Отмена")
