@@ -67,6 +67,7 @@ jobs:
           mkdir -p upstream/V2rayNG/app/src/test/java/com/v2ray/ang/handler/
           cp custom/ShieldImportTest.kt upstream/V2rayNG/app/src/test/java/com/v2ray/ang/handler/
           cp custom/ShieldSubscriptionPolicy.kt upstream/V2rayNG/app/src/main/java/com/v2ray/ang/handler/
+          cp custom/ShieldSubscriptionMutation.kt upstream/V2rayNG/app/src/main/java/com/v2ray/ang/handler/
           cp custom/ShieldSubscriptionPolicyTest.kt upstream/V2rayNG/app/src/test/java/com/v2ray/ang/handler/
           cp custom/ShieldQrDecoder.kt upstream/V2rayNG/app/src/main/java/com/v2ray/ang/ui/mobile/main/
           cp custom/ShieldQrTest.kt upstream/V2rayNG/app/src/test/java/com/v2ray/ang/ui/mobile/main/
@@ -288,8 +289,19 @@ jobs:
           assert s.count('requestHeaders = requestHeaders') == 2
           s = s.replace('requestHeaders = requestHeaders', 'shieldDeviceHeaders = deviceHeaders,\n                        shieldAllowRedirect = it.subscription.shieldAllowRedirect,\n                        shieldRequestTrace = trace,\n                        requestHeaders = requestHeaders')
           s = replace_once(s, '            if (configText.isEmpty()) {\n                configText = try', '            if (configText.isEmpty() && denial == null) {\n                configText = try')
-          s = replace_once(s, '            val count = parseConfigViaSub(configText, it.guid, false)', '''            if (MmkvManager.decodeSubscription(it.guid) == null) return SubscriptionUpdateResult(skipCount = 1)
-                      val count = parseConfigViaSub(configText, it.guid, false)''')
+          s = replace_once(s, '            val count = parseConfigViaSub(configText, it.guid, false)\n            if (count > 0) {\n                it.subscription.lastUpdated = System.currentTimeMillis()\n                // Replaced on every successful update so the box disappears if the panel stops sending the headers.\n                it.subscription.usageInfo = usageInfo\n                MmkvManager.encodeSubscription(it.guid, it.subscription)\n                LogUtil.i(AppConfig.TAG, "Subscription updated: ${it.subscription.remarks}, $count configs")\n                return SubscriptionUpdateResult(\n                    configCount = count,\n                    successCount = 1\n                )\n            } else {\n                // Got response but no valid configs parsed\n                return SubscriptionUpdateResult(failureCount = 1)\n            }', '''            return ShieldSubscriptionMutation.locked {
+                          val current = MmkvManager.decodeSubscription(it.guid)
+                              ?: return@locked SubscriptionUpdateResult(skipCount = 1)
+                          if (current.url != it.subscription.url || !current.enabled)
+                              return@locked SubscriptionUpdateResult(skipCount = 1)
+                          val count = parseConfigViaSub(configText, it.guid, false)
+                          if (count > 0) {
+                              current.lastUpdated = System.currentTimeMillis()
+                              current.usageInfo = usageInfo
+                              MmkvManager.encodeSubscription(it.guid, current)
+                              SubscriptionUpdateResult(configCount = count, successCount = 1)
+                          } else SubscriptionUpdateResult(failureCount = 1)
+                      }''')
           anchor = '            if (configText.isEmpty()) {\n                return SubscriptionUpdateResult(failureCount = 1)\n            }'
           s = replace_once(s, anchor, '''            val refusal = denial ?: ShieldSubscriptionPolicy.bodyReason(configText)
                           ?: ShieldSubscriptionPolicy.bodyReason(Utils.decode(configText).orEmpty())
@@ -440,10 +452,13 @@ jobs:
                   viewModelScope.launch {
                       try {
                           val removed = withContext(ioDispatcher) {
-                              val sub = MmkvManager.decodeSubscription(id) ?: return@withContext false
-                              val guids = MmkvManager.decodeServerList(id).toSet()
-                              if (uiState.value.isRunning && getSelectServer() in guids) return@withContext false
-                              SettingsManager.removeSubscriptionWithDefault(id)
+                              val guids = com.v2ray.ang.handler.ShieldSubscriptionMutation.locked {
+                                  if (MmkvManager.decodeSubscription(id) == null) return@locked null
+                                  val members = MmkvManager.decodeServerList(id).toSet()
+                                  if (uiState.value.isRunning && getSelectServer()?.let { it in members } == true) return@locked null
+                                  SettingsManager.removeSubscriptionWithDefault(id)
+                                  members
+                              } ?: return@withContext false
                               _shieldScanResults.update { it - guids }
                               if (_shieldScanGroup.value == id || _shieldScanGroup.value == "") {
                                   _shieldBatchResults.value = emptyMap()
