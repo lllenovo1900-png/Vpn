@@ -21,19 +21,22 @@ final class OfflineSpeech {
     private final Handler main=new Handler(Looper.getMainLooper());
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private Model model;
+    private WhisperEngine whisper;
     private String modelLanguage="";
     static final class Session {
         volatile boolean stop, cancel;
+        volatile WhisperEngine decoder;
         void stop(){stop=true;}
-        void cancel(){cancel=true;stop=true;}
+        void cancel(){cancel=true;stop=true;WhisperEngine d=decoder;if(d!=null)d.cancel();}
     }
     OfflineSpeech(Context context){app=context.getApplicationContext();}
     Session start(String language,Callback cb){
         Session session=new Session();
-        worker.execute(()->recognize(session,language,cb));
+        boolean highQuality=app.getSharedPreferences("keys",Context.MODE_PRIVATE).getInt("voiceEngine",0)==0;
+        worker.execute(()->{if(highQuality)recognizeWhisper(session,language,cb);else recognize(session,language,cb);});
         return session;
     }
-    void close(){worker.execute(()->{if(model!=null){model.close();model=null;}});worker.shutdown();}
+    void close(){worker.execute(()->{if(model!=null){model.close();model=null;}if(whisper!=null){whisper.close();whisper=null;}});worker.shutdown();}
     private static void remove(File f) throws IOException {
         if(f.isDirectory()){File[] children=f.listFiles();if(children!=null)for(File c:children)remove(c);}
         if(f.exists()&&!f.delete())throw new IOException("Cannot remove incomplete model");
@@ -74,7 +77,8 @@ final class OfflineSpeech {
         AudioRecord audio=null;
         String stage="модель";
         try{
-            if(s.stop)return;
+            if(s.stop){post(s,()->cb.result(""));return;}
+            if(whisper!=null){whisper.close();whisper=null;}
             post(s,()->cb.status("Подготовка офлайн-модели…"));
             if(model==null||!modelLanguage.equals(lang)){
                 if(model!=null){model.close();model=null;}
@@ -120,6 +124,46 @@ final class OfflineSpeech {
             post(s,()->cb.error("Офлайн-диктовка: "+detail));
         }
         finally{if(audio!=null){try{audio.stop();}catch(Exception ignored){}audio.release();}}
+    }
+    private void recognizeWhisper(Session s,String lang,Callback cb){
+        AudioRecord audio=null;
+        try{
+            if(s.stop){post(s,()->cb.result(""));return;}
+            if(model!=null){model.close();model=null;modelLanguage="";}
+            post(s,()->cb.status("Загрузка Whisper…"));
+            if(whisper==null)whisper=new WhisperEngine(app);
+            if(s.stop){post(s,()->cb.result(""));return;}
+            audio=openAudio(app);
+            short[] captured=new short[16000*120],buffer=new short[1600];int count=0;
+            long started=SystemClock.elapsedRealtime(),lastRead=started,lastUpdate=0;
+            boolean signal=false;
+            post(s,()->cb.status("Говорите… Нажмите ■ для распознавания"));
+            while(!s.stop&&count<captured.length&&SystemClock.elapsedRealtime()-started<120000){
+                int n=audio.read(buffer,0,Math.min(buffer.length,captured.length-count),AudioRecord.READ_NON_BLOCKING);
+                long now=SystemClock.elapsedRealtime();
+                if(n<0)throw new IOException("Ошибка записи: "+n);
+                if(n==0){if(now-lastRead>4000)throw new IOException("Микрофон не выдаёт аудио");Thread.sleep(10);continue;}
+                lastRead=now;
+                if(android.os.Build.VERSION.SDK_INT>=29){android.media.AudioRecordingConfiguration cfg=audio.getActiveRecordingConfiguration();if(cfg!=null&&cfg.isClientSilenced())throw new IOException("Android заглушил микрофон. Попробуйте отдельное окно диктовки.");}
+                int peak=0;for(int i=0;i<n;i++)peak=Math.max(peak,Math.abs((int)buffer[i]));
+                if(peak>32)signal=true;
+                if(!signal&&now-started>8000)throw new IOException("Нет звукового сигнала");
+                System.arraycopy(buffer,0,captured,count,n);count+=n;
+                if(now-lastUpdate>250){lastUpdate=now;String info="Запись · "+(count/16000)+" с · "+Math.min(100,peak*100/6000)+"%";post(s,()->cb.status(info));}
+            }
+            audio.stop();audio.release();audio=null;
+            if(s.cancel)return;
+            if(!signal||count<3200){post(s,()->cb.result(""));return;}
+            post(s,()->cb.status("Whisper распознаёт речь…"));
+            s.decoder=whisper;
+            if(s.cancel){s.decoder=null;return;}
+            String result=whisper.recognize(java.util.Arrays.copyOf(captured,count),lang);
+            s.decoder=null;
+            post(s,()->cb.result(result));
+        }catch(Exception|LinkageError e){
+            String detail=e instanceof SecurityException?"нет доступа к микрофону":e instanceof IOException?e.getMessage():e instanceof LinkageError?"нативная библиотека недоступна":e.getClass().getSimpleName();
+            post(s,()->cb.error("Whisper: "+detail+". В настройках доступен быстрый режим Vosk."));
+        }finally{s.decoder=null;if(audio!=null){try{audio.stop();}catch(Exception ignored){}audio.release();}}
     }
     private static AudioRecord openAudio(Context app) throws IOException {
         android.media.AudioManager manager=app.getSystemService(android.media.AudioManager.class);
