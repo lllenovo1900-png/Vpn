@@ -260,8 +260,6 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
     }
     var elapsed by remember { mutableStateOf<Long?>(null) }
     var route by remember { mutableStateOf<RouteSample?>(null) }
-    var pulse by remember { mutableStateOf<List<RouteSample>>(emptyList()) }
-    var pulseOpen by rememberSaveable { mutableStateOf(false) }
     val running = state.isRunning
     val hasProfile = !state.selectedGuid.isNullOrEmpty()
     LaunchedEffect(running, state.selectedGuid) {
@@ -322,7 +320,6 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                     }
                     previous = current
                     route = current
-                    if (running) pulse = (pulse + current).takeLast(12) else pulse = emptyList()
                     val interval = ShieldPolicy.sampleMs(mode, power.isPowerSaveMode, running)
                     // Debounce bursts without permanently losing the next network event.
                     val minGap = if (power.isPowerSaveMode || mode == ShieldMode.ECO) 5000L else 2000L
@@ -426,7 +423,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
         lastProbe?.takeIf { lastProbeAt > 0L && SystemClock.elapsedRealtime() - lastProbeAt <= 360_000L })
     if (doctorOpen) {
         val report = listOf(
-            "Pixel Shield 6.0.8 beta",
+            "Pixel Shield 6.0.9 beta",
             "Android API: " + Build.VERSION.SDK_INT,
             "Ядро: Xray",
             "Состояние: " + health.label,
@@ -434,7 +431,10 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
             "Android подтверждает интернет: " + (route?.validated?.toString() ?: "нет данных"),
             "VPN виден приложению: " + (route?.vpn?.toString() ?: "нет данных"),
             "DNS-серверов: " + (route?.dnsCount?.toString() ?: "нет данных"),
+            "IPv6-маршрут: " + (route?.ipv6Default?.toString() ?: "нет данных"),
             "Смена сети: " + handoffs,
+            "Сеть: " + networkMessage,
+            "История проверок: " + (if (autoRecovery) recoveryMessage else "отключена"),
             "Диагностика: " + mode.label
         ).joinToString("\n")
         AlertDialog(onDismissRequest = { doctorOpen = false }, title = { Text("Connection Doctor") },
@@ -527,116 +527,63 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                 TextButton(onClick = { settings = false }) { Text("‹  Главная") }
                 Text("Настройки Shield", fontSize = 30.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(18.dp))
-                Text("Диагностика", fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(10.dp))
-                Card(colors = CardDefaults.cardColors(containerColor = colors.surfaceContainer), shape = RoundedCornerShape(28.dp),
-                    modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(18.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text("Пульс соединения", fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
-                                Text("Android · Shield Balance", fontSize = 12.sp, color = colors.onSurfaceVariant)
-                            }
-                            TextButton(onClick = { pulseOpen = !pulseOpen }) { Text(if (pulseOpen) "Свернуть" else "Что это?") }
+                Text("Приложение", fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(8.dp))
+                ShieldCard("Стиль и цвета", "Динамические цвета, светлая и тёмная тема", "Выбрать") { appearance = true }
+                Spacer(Modifier.height(8.dp))
+                ShieldCard("Подписки", "Обновление, автообновление, User-Agent и параметры", "Открыть") { onNavigate(MainDestination.Subscriptions) }
+                Spacer(Modifier.height(8.dp))
+                ShieldCard("Резервная копия", "Сохранение и восстановление конфигураций", "Открыть") { onNavigate(MainDestination.BackupRestore) }
+                Spacer(Modifier.height(18.dp))
+                Text("Подключение и защита", fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(8.dp))
+                ShieldCard("Постоянный VPN", "Системная блокировка соединений без VPN", "Android") { context.startActivity(Intent(Settings.ACTION_VPN_SETTINGS)) }
+                Spacer(Modifier.height(8.dp))
+                ShieldCard("Раздельное туннелирование", "Выбор приложений для VPN", "Открыть") { onNavigate(MainDestination.PerAppProxy) }
+                Spacer(Modifier.height(8.dp))
+                ShieldCard("Маршрутизация", "Правила подключения", "Открыть") { onNavigate(MainDestination.Routing) }
+                Spacer(Modifier.height(8.dp))
+                ShieldCard("Расширенные настройки", "Параметры ядра Xray", "Открыть") { onNavigate(MainDestination.Settings) }
+                Spacer(Modifier.height(18.dp))
+                Text("Диагностика", fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(8.dp))
+                ShieldCard("Проверка соединения", if (running) model.formatStatus(state.status) else "Доступно после запуска", "Тест",
+                    enabled = running && !state.isTesting && !probeNow) { onAction(MainAction.TestCurrentServer) }
+                Spacer(Modifier.height(8.dp))
+                ShieldCard("Состояние сети", health.label + " · " + (route?.transport ?: "Нет измерения"), "Отчёт") { doctorOpen = true }
+                Spacer(Modifier.height(8.dp))
+                if (running) {
+                    ShieldCard("Перезапуск VPN", "Может временно прервать связь", "Перезапуск") { confirmRecovery = true }
+                    Spacer(Modifier.height(8.dp))
+                }
+                ShieldToggle("Умная диагностика", "По желанию: проверка Xray при открытом приложении, локальная история и рекомендации.", autoRecovery) {
+                    autoRecovery = it; prefs.edit().putBoolean("recovery", it).apply()
+                }
+                if (autoRecovery) {
+                    Spacer(Modifier.height(8.dp))
+                    Text("Частота проверок", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ShieldMode.entries.forEach { option ->
+                            FilterChip(selected = mode == option, onClick = {
+                                mode = option; prefs.edit().putString("mode_v5", option.name).apply()
+                            }, label = { Text(option.label, fontSize = 11.sp) })
                         }
-                        Spacer(Modifier.height(12.dp))
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            repeat(12) { index ->
-                                val sample = pulse.getOrNull(index - (12 - pulse.size))
-                                val color = when {
-                                    sample == null -> colors.outlineVariant
-                                    sample.vpn && sample.validated -> if (colors.background.luminance() < .4f) Color(0xFF82E6A6) else Color(0xFF20763F)
-                                    sample.internet -> Color(0xFFE5AD56)
-                                    else -> colors.error
-                                }
-                                Box(Modifier.weight(1f).height(18.dp).background(color, RoundedCornerShape(5.dp)))
-                            }
-                        }
-                        Spacer(Modifier.height(12.dp))
-                        Text(if (running) "Маршрут приложения: ${route?.transport ?: "Проверка…"}" else "Активируется при запуске VPN",
-                            fontSize = 14.sp, color = colors.onSurface)
-                        if (running) Text(if (route?.validated == true) "Android подтверждает доступ к интернету" else "Доступ к интернету не подтверждён",
-                            fontSize = 12.sp, color = colors.onSurfaceVariant)
-                        if (pulseOpen) {
-                            Spacer(Modifier.height(8.dp))
-                            Text("На открытом экране используются события Android и резервные проверки раз в 5–30 секунд. В режиме экономии проверки реже. Зелёный: Android видит VPN и доступ к интернету; янтарный: есть сетевой маршрут, но оба признака не подтверждены; красный: нет признака интернета. Серый: ещё нет измерения. Данные не отправляются нашим кодом на сервер и не доказывают отсутствие утечек. При исключении самого VPN-клиента его маршрут может отличаться от других приложений.",
-                                fontSize = 13.sp, color = colors.onSurfaceVariant)
-                        }
+                    }
+                    Text("Частота влияет только на диагностику, а не на скорость VPN.", fontSize = 12.sp, color = colors.onSurfaceVariant)
+                    Spacer(Modifier.height(8.dp))
+                    ShieldCard("История диагностики", "Удаляет только локальные оценки сети", "Сбросить") {
+                        val editor = prefs.edit()
+                        prefs.all.keys.filter { it.startsWith("score_") }.forEach { editor.remove(it) }
+                        editor.apply(); memoryRevision++
                     }
                 }
                 Spacer(Modifier.height(12.dp))
-
-                ShieldCard("Проверка соединения", if (running) model.formatStatus(state.status) else "Доступно после запуска", "Тест",
-                    enabled = running && !state.isTesting && !probeNow) { onAction(MainAction.TestCurrentServer) }
-                Spacer(Modifier.height(10.dp))
-                ShieldCard("Connection Doctor", health.label, "Отчёт") { doctorOpen = true }
-                Spacer(Modifier.height(10.dp))
-                ShieldCard("Seamless Network", "$networkMessage · смен сети: $handoffs", "Подробнее") { doctorOpen = true }
-                Spacer(Modifier.height(10.dp))
-                ShieldCard("Network DNA / Recovery", if (probeNow) "Проверка Xray…" else if (autoRecovery) recoveryMessage else "Локальная история тестов отключена", "Отчёт") { doctorOpen = true }
-                Spacer(Modifier.height(10.dp))
-                if (running) {
-                    ShieldCard("Восстановление", "Перезапуск выбранного профиля может временно прервать связь", "Перезапуск") { confirmRecovery = true }
-                    Spacer(Modifier.height(10.dp))
-                }
-                val radar = route
-                ShieldCard("Privacy Radar", if (radar == null) "Нет измерения" else
-                    "Маршрут: ${radar.transport} · VPN: ${if (radar.vpn) "виден" else "не виден"} · DNS: ${radar.dnsCount} · IPv6: ${if (radar.ipv6Default) "есть" else "нет"}",
-                    "Android") { context.startActivity(Intent(Settings.ACTION_VPN_SETTINGS)) }
-                Text("Сведения о маршруте приложения, а не тест на утечки.", fontSize = 12.sp, color = colors.onSurfaceVariant)
-                Spacer(Modifier.height(18.dp))
-                Text("Приложение", fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(8.dp))
-                ShieldCard("Импорт подписки", "Ссылка, QR-код, буфер обмена или файл", "Добавить") { importOpen = true }
-                Spacer(Modifier.height(10.dp))
-                ShieldCard("Сканер QR", "Камера или импорт из галереи", "Сканировать") { onAction(MainAction.ImportQRcode) }
-                Spacer(Modifier.height(10.dp))
-                ShieldCard("Все серверы", "Проверки, фильтры и расширенные инструменты", "Открыть") {
-                    settings = false; groupDetails = false; servers = true
-                }
-                Spacer(Modifier.height(10.dp))
-                ShieldCard("Резервная копия", "Сохраните конфигурации в безопасном месте перед обновлением APK. Файл может содержать секреты.", "Открыть") { onNavigate(MainDestination.BackupRestore) }
-                Spacer(Modifier.height(10.dp))
-                ShieldCard("Стиль и цвета", "8 палитр · светлая, тёмная и системная тема", "Выбрать") { appearance = true }
-                Spacer(Modifier.height(10.dp))
-                Text("Shield Intelligence / Balance", fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
-                Text("Режим диагностики. Скорость ядра и шифрование не меняются.", fontSize = 13.sp, color = colors.onSurfaceVariant)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ShieldMode.entries.forEach { option ->
-                        FilterChip(selected = mode == option, onClick = {
-                            mode = option; prefs.edit().putString("mode_v5", option.name).apply()
-                        }, label = { Text(option.label, fontSize = 11.sp) })
-                    }
-                }
-                Text(when (mode) {
-                    ShieldMode.ECO -> "Eco: редкая диагностика, минимум проверок."
-                    ShieldMode.INTELLIGENCE -> "Intelligence: адаптация частоты проверок по результатам."
-                    ShieldMode.TURBO -> "Turbo: более частая диагностика, не ускоритель трафика."
-                }, fontSize = 13.sp, color = colors.onSurfaceVariant)
-                Spacer(Modifier.height(10.dp))
-                ShieldToggle("Smart Recovery / Network DNA", "По желанию: тесты Xray при открытом приложении. Используются настроенные адреса проверки. История сохраняется локально.", autoRecovery) {
-                    autoRecovery = it; prefs.edit().putBoolean("recovery", it).apply()
-                }
-                Spacer(Modifier.height(10.dp))
-                ShieldCard("Постоянный VPN", "Проверить постоянный VPN и блокировку без VPN", "Android") { context.startActivity(Intent(Settings.ACTION_VPN_SETTINGS)) }
-                Spacer(Modifier.height(10.dp))
-                ShieldCard("Раздельное туннелирование", "Выбор приложений", "Открыть") { onNavigate(MainDestination.PerAppProxy) }
-                Spacer(Modifier.height(10.dp))
-                ShieldCard("Подписки", "Управление и обновление", "Открыть") { onNavigate(MainDestination.Subscriptions) }
-                Spacer(Modifier.height(10.dp))
-                ShieldCard("Маршрутизация", "Правила подключения", "Открыть") { onNavigate(MainDestination.Routing) }
-                Spacer(Modifier.height(10.dp))
-                ShieldCard("Расширенные настройки", "Настройки ядра Xray / v2rayNG", "Открыть") { onNavigate(MainDestination.Settings) }
-                Spacer(Modifier.height(10.dp))
-                ShieldCard("Сброс Network Brain", "Удаляет только локальные оценки сети", "Сбросить") {
-                    val editor = prefs.edit()
-                    prefs.all.keys.filter { it.startsWith("score_") }.forEach { editor.remove(it) }
-                    editor.apply(); memoryRevision++
-                }
+                Text("Pixel Shield VPN · 6.0.9 beta", color = colors.onSurfaceVariant, fontSize = 12.sp)
             }
         }
         return
     }
+
     deleteGroup?.let { id ->
         val title = groupNames[id].orEmpty().ifBlank { "Подписка" }
         val count = groupedProfiles[id].orEmpty().size
@@ -870,7 +817,7 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
                         }
                         Column(Modifier.padding(start = 12.dp).weight(1f)) {
                             Text("Pixel Shield", fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                            Text("Личный VPN  ·  6.0.8 beta", color = colors.onSurfaceVariant, fontSize = 13.sp)
+                            Text("Личный VPN  ·  6.0.9 beta", color = colors.onSurfaceVariant, fontSize = 13.sp)
                         }
                     }
 
