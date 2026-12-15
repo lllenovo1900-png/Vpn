@@ -141,13 +141,13 @@ fun ShieldHome(model: MainViewModel, onAction: (MainAction) -> Unit, onNavigate:
     val scanPreparing by model.shieldScanPreparing.collectAsStateWithLifecycle()
     val scanActive by model.shieldScanActive.collectAsStateWithLifecycle()
     val batchBusy = scanActive || scanPreparing
+    val deletingGroup by model.shieldDeletingGroup.collectAsStateWithLifecycle()
     val scanBusy = state.isTesting || batchBusy || deletingGroup != null
     var serverFilter by rememberSaveable { mutableStateOf(ShieldServerFilter.ALL) }
     var serverSearch by rememberSaveable { mutableStateOf("") }
     var nameRevision by remember { mutableIntStateOf(0) }
     var renameGroup by rememberSaveable { mutableStateOf<String?>(null) }
     var deleteGroup by rememberSaveable { mutableStateOf<String?>(null) }
-    val deletingGroup by model.shieldDeletingGroup.collectAsStateWithLifecycle()
     var renameText by rememberSaveable { mutableStateOf("") }
     val groupNames = remember(state.groups, nameRevision) {
         state.groups.associate { group ->
