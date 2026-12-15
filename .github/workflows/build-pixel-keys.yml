@@ -96,9 +96,22 @@ jobs:
           Path("report").mkdir(exist_ok=True)
           try:
               adb("install","-g","output/PixelKeys.apk")
-              ime="app.pixelkeys.keyboard/.KeysService"
+              # Package installation and InputMethodManager's service discovery are asynchronous.
+              ime=None
+              deadline=time.monotonic()+35
+              while time.monotonic()<deadline:
+                  available=adb("shell","ime","list","-a","-s").decode().splitlines()
+                  ime=next((x.strip() for x in available if x.strip().startswith("app.pixelkeys.keyboard/")),None)
+                  if ime: break
+                  time.sleep(1)
+              if not ime:
+                  print(adb("shell","dumpsys","input_method").decode(errors="replace"))
+                  print(adb("shell","dumpsys","package","app.pixelkeys.keyboard").decode(errors="replace"))
+                  raise AssertionError("Installed keyboard service not discovered by Android")
               adb("shell","ime","enable",ime)
               adb("shell","ime","set",ime)
+              assert adb("shell","settings","get","secure","default_input_method").decode().strip()==ime
+              adb("shell","settings","put","secure","show_ime_with_hard_keyboard","1")
               adb("shell","am","start","-n","app.pixelkeys.keyboard/.SetupActivity")
               tap("Напишите или продиктуйте текст")
               tap("Переключить язык")
